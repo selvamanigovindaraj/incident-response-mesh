@@ -29,9 +29,11 @@ build-backend = "uv_build"
 ports = { workspace = true }
 ports-testing = { workspace = true }
 config = { workspace = true }
+db = { workspace = true }
 
 [dependency-groups]
 dev = [
+    "db",
     "mypy>=2.3.1",
     "pytest>=9.1.1",
     "pytest-cov>=4.1.0",

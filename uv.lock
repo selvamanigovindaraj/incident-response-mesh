@@ -39,6 +39,7 @@ redis = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "db" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -57,6 +58,7 @@ provides-extras = ["redis", "postgres"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "db", editable = "libs/db" },
     { name = "mypy", specifier = ">=2.3.1" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-cov", specifier = ">=4.1.0" },
