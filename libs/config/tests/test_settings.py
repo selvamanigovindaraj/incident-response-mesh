@@ -6,7 +6,8 @@ from pydantic import ValidationError
 from config.settings import AppSettings
 
 
-def test_app_settings_requires_service_name() -> None:
+def test_app_settings_requires_service_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
     settings = AppSettings(service_name="test-service")
     assert settings.service_name == "test-service"
     assert settings.app_env == "local"
@@ -17,8 +18,10 @@ def test_app_settings_missing_service_name_raises() -> None:
         AppSettings()
 
 
-def test_app_settings_defaults_use_memory_backends(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in ("QUEUE__BACKEND", "LOCKS__BACKEND"):
+def test_app_settings_defaults_use_memory_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in ("APP_ENV", "QUEUE__BACKEND", "LOCKS__BACKEND", "POSTGRES__DSN"):
         monkeypatch.delenv(var, raising=False)
     settings = AppSettings(service_name="test-service")
     assert settings.queue.backend == "memory"
@@ -26,7 +29,10 @@ def test_app_settings_defaults_use_memory_backends(monkeypatch: pytest.MonkeyPat
     assert settings.postgres.dsn is None
 
 
-def test_queue_backend_redis_requires_redis_url(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_queue_backend_redis_requires_redis_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.setenv("QUEUE__BACKEND", "redis")
     monkeypatch.delenv("QUEUE__REDIS_URL", raising=False)
     with pytest.raises(ValidationError) as exc_info:
@@ -51,7 +57,9 @@ def test_postgres_dsn_parses_as_secret_ref(monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.postgres.dsn.key == "POSTGRES_DSN"
 
 
-def test_repr_never_leaks_resolved_secret_value(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repr_never_leaks_resolved_secret_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("POSTGRES__DSN", "POSTGRES_DSN")
     monkeypatch.setenv("POSTGRES_DSN", "postgresql://user:hunter2@host/db")
     settings = AppSettings(service_name="test-service")
@@ -73,7 +81,9 @@ def test_select_env_file_respects_app_env(monkeypatch: pytest.MonkeyPatch) -> No
     assert _select_env_file().endswith("config/env/ci.env")
 
 
-def test_ci_env_overlay_is_applied_when_app_env_is_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ci_env_overlay_is_applied_when_app_env_is_ci(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("APP_ENV", "ci")
     monkeypatch.delenv("QUEUE__BACKEND", raising=False)
     monkeypatch.delenv("QUEUE__REDIS_URL", raising=False)
@@ -101,6 +111,7 @@ def test_load_settings_exits_nonzero_with_field_named(
 ) -> None:
     from config.settings import load_settings
 
+    monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.setenv("QUEUE__BACKEND", "redis")
     monkeypatch.delenv("QUEUE__REDIS_URL", raising=False)
 

@@ -135,7 +135,7 @@ def run_pip_audit(repo_root: Path) -> list[Finding]:
     """Export dependencies and run pip-audit, returning list of Findings."""
     uv_cmd = shutil.which("uv") or "uv"
     uv_res = subprocess.run(
-        [uv_cmd, "export", "--format", "requirements-txt"],
+        [uv_cmd, "export", "--format", "requirements-txt", "--no-emit-workspace"],
         cwd=repo_root,
         capture_output=True,
         text=True,

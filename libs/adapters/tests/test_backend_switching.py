@@ -19,6 +19,7 @@ async def test_queue_publish_consume_ack_across_backends(backend: str) -> None:
             "redis_url": REDIS_URL if backend == "redis" else None,
         },
         locks={"backend": "memory"},
+        postgres={"dsn": None},
     )
     async with AdapterRegistry(settings) as registry:
         queue = registry.get_queue("switch_test")
@@ -40,6 +41,7 @@ async def test_lock_acquire_release_across_backends(backend: str) -> None:
             "backend": backend,
             "redis_url": REDIS_URL if backend == "redis" else None,
         },
+        postgres={"dsn": None},
     )
     async with AdapterRegistry(settings) as registry:
         lock_service = registry.get_lock_service("switch_test")

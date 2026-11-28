@@ -145,6 +145,7 @@ jobs:
         working-directory: ${{ env.PKG_PATH }}
         env:
           APP_ENV: ci
+          POSTGRES_DSN: postgresql://irm_user:irm_password@localhost:5432/irm_db
         run: uv run pytest --cov=. --cov-fail-under=80
 
   docker-build:

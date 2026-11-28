@@ -18,6 +18,7 @@ def _settings(**overrides: object) -> AppSettings:
         "queue": {"backend": "redis", "redis_url": REDIS_URL},
         "locks": {"backend": "redis", "redis_url": REDIS_URL},
         "blob_store": {"base_dir": "/tmp/test_blobs"},
+        "postgres": {"dsn": None},
     }
     base.update(overrides)
     return AppSettings(**base)

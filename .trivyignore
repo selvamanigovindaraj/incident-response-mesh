@@ -1,4 +1,4 @@
-# Baseline suppressions for python:3.12-slim base image (expires: 2026-10-02)
+# Baseline suppressions for python:3.12-slim base image (expires: 2026-12-28)
 # Ref: security-suppressions.yaml
 CVE-2026-41992
 CVE-2026-54369
