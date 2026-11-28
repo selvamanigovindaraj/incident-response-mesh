@@ -1,0 +1,29 @@
+[project]
+name = "db"
+version = "0.1.0"
+description = "Database migrations and schema bootstrap for Incident Response Mesh"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.13.0",
+    "sqlalchemy>=2.0.0",
+    "psycopg[binary]>=3.1.0",
+    "config",
+    "ports",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+config = { workspace = true }
+ports = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "mypy>=2.3.1",
+    "pytest>=9.1.1",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.16.5",
+]
