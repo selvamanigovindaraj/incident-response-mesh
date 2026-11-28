@@ -140,13 +140,33 @@ suppressions:
     def test_load_repo_baseline_suppressions(self) -> None:
         file = REPO_ROOT / "security-suppressions.yaml"
         active, expired = load_suppressions(file, current_date=date(2026, 9, 2))
-        assert len(active) == 13
+        assert len(active) == 19
         assert expired == []
         for s in active:
             assert s.id.startswith("CVE-")
-            assert s.expires_on == date(2026, 10, 2)
+            assert s.expires_on >= date(2026, 10, 2)
             assert len(s.reason) > 0
             assert s.suppressed_by == "secops"
+
+
+class TestRunPipAudit:
+    """Test run_pip_audit subprocess invocation."""
+
+    @patch("security_audit.subprocess.run")
+    def test_uv_export_excludes_workspace_members(self, mock_run: MagicMock) -> None:
+        export_res = MagicMock(returncode=0, stdout="requests==2.32.0\n", stderr="")
+        audit_res = MagicMock(
+            returncode=0,
+            stdout='{"dependencies": [], "fixes": []}',
+            stderr="",
+        )
+        mock_run.side_effect = [export_res, audit_res]
+
+        findings = security_audit.run_pip_audit(REPO_ROOT)
+
+        assert findings == []
+        export_cmd = mock_run.call_args_list[0].args[0]
+        assert "--no-emit-workspace" in export_cmd
 
 
 class TestParsePipAuditJson:

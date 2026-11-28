@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from config.settings import load_settings
 
 # Ratchet date: 14 days from initial policy establishment on 2026-09-02
 RATCHET_DATE = date(2026, 9, 16)
@@ -134,7 +135,7 @@ def run_pip_audit(repo_root: Path) -> list[Finding]:
     """Export dependencies and run pip-audit, returning list of Findings."""
     uv_cmd = shutil.which("uv") or "uv"
     uv_res = subprocess.run(
-        [uv_cmd, "export", "--format", "requirements-txt"],
+        [uv_cmd, "export", "--format", "requirements-txt", "--no-emit-workspace"],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -460,6 +461,8 @@ def audit(
 
 def main() -> int:
     """CLI entrypoint."""
+    load_settings("security-audit")
+
     parser = argparse.ArgumentParser(
         description="Security Audit Wrapper (pip-audit + trivy)"
     )

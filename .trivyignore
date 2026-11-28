@@ -1,4 +1,4 @@
-# Baseline suppressions for python:3.12-slim base image (expires: 2026-10-02)
+# Baseline suppressions for python:3.12-slim base image (expires: 2026-12-28)
 # Ref: security-suppressions.yaml
 CVE-2026-41992
 CVE-2026-54369
@@ -19,3 +19,9 @@ CVE-2026-78408
 CVE-2026-78409
 CVE-2026-78410
 CVE-2026-76642
+# Debian 13 sqlite/openssl CVEs with no upstream fix in python:3.12-slim (expires: 2026-12-28)
+CVE-2026-119373
+CVE-2026-119374
+CVE-2026-119379
+CVE-2026-107494
+CVE-2026-124709
