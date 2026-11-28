@@ -2,6 +2,35 @@
 config-docs:
 	cd libs/config && uv run python -m config.docs > ../../docs/config.md
 
+.PHONY: deps-up
+deps-up:
+	docker compose up -d --wait
+
+.PHONY: deps-down
+deps-down:
+	docker compose down
+
+.PHONY: deps-clean
+deps-clean:
+	docker compose down -v
+
+.PHONY: db-migrate
+db-migrate:
+	cd libs/db && POSTGRES__DSN=$${POSTGRES__DSN:-POSTGRES_DSN} POSTGRES_DSN=$${POSTGRES_DSN:-postgresql://irm_user:irm_password@localhost:5432/irm_db} uv run python -m db.migrate
+
+.PHONY: backbone-up
+backbone-up: check-prereqs
+	helm upgrade --install mesh-backbone infra/backbone \
+		--namespace mesh-system --create-namespace \
+		-f infra/backbone/values-local.yaml
+	@echo "Waiting for backbone pods in mesh-system to be Ready..."
+	kubectl wait --for=condition=ready pod --all -n mesh-system --timeout=3m
+
+.PHONY: backbone-down
+backbone-down: check-prereqs
+	helm uninstall mesh-backbone -n mesh-system || true
+	kubectl delete namespace mesh-system --ignore-not-found
+
 .PHONY: check-prereqs
 check-prereqs:
 	@command -v docker >/dev/null 2>&1 || { echo >&2 "docker is required but not installed. Aborting."; exit 1; }

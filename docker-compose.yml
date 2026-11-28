@@ -1,27 +1,33 @@
-version: "3.8"
-
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: irm_user
-      POSTGRES_PASSWORD: irm_password
-      POSTGRES_DB: irm_db
+      POSTGRES_USER: ${POSTGRES_USER:-irm_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-irm_password}
+      POSTGRES_DB: ${POSTGRES_DB:-irm_db}
     ports:
       - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U irm_user -d irm_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-irm_user} -d ${POSTGRES_DB:-irm_db}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     ports:
       - "6379:6379"
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:
