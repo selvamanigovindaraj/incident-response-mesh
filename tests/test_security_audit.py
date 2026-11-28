@@ -140,7 +140,7 @@ suppressions:
     def test_load_repo_baseline_suppressions(self) -> None:
         file = REPO_ROOT / "security-suppressions.yaml"
         active, expired = load_suppressions(file, current_date=date(2026, 9, 2))
-        assert len(active) == 14
+        assert len(active) == 19
         assert expired == []
         for s in active:
             assert s.id.startswith("CVE-")

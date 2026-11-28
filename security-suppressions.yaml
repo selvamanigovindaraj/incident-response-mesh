@@ -82,3 +82,33 @@ suppressions:
     reason: "Upstream fix unavailable in Debian 13 base image (python:3.12-slim)"
     expires_on: "2026-12-28"
     suppressed_by: "secops"
+
+  - id: "CVE-2026-119373"
+    package: "libsqlite3-0"
+    reason: "Upstream fix unavailable in Debian 13 base image (python:3.12-slim)"
+    expires_on: "2026-12-28"
+    suppressed_by: "secops"
+
+  - id: "CVE-2026-119374"
+    package: "libsqlite3-0"
+    reason: "Upstream fix unavailable in Debian 13 base image (python:3.12-slim)"
+    expires_on: "2026-12-28"
+    suppressed_by: "secops"
+
+  - id: "CVE-2026-119379"
+    package: "libsqlite3-0"
+    reason: "Upstream fix unavailable in Debian 13 base image (python:3.12-slim)"
+    expires_on: "2026-12-28"
+    suppressed_by: "secops"
+
+  - id: "CVE-2026-107494"
+    package: "openssl"
+    reason: "Upstream fix deferred in Debian 13 base image (python:3.12-slim)"
+    expires_on: "2026-12-28"
+    suppressed_by: "secops"
+
+  - id: "CVE-2026-124709"
+    package: "openssl"
+    reason: "Upstream fix deferred in Debian 13 base image (python:3.12-slim)"
+    expires_on: "2026-12-28"
+    suppressed_by: "secops"
