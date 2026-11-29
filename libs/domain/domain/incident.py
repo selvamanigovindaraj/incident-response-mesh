@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Literal
@@ -120,7 +121,11 @@ class OwnerLease(BaseModel):
 
     def is_valid_at(self, now: datetime) -> bool:
         _require_tz_aware(now)
-        return self.expires_at > now and self.fence >= 1 and bool(self.token.strip())
+        return (
+            self.expires_at.astimezone(UTC) > now.astimezone(UTC)
+            and self.fence >= 1
+            and bool(self.token.strip())
+        )
 
 
 class RemediationPlan(BaseModel):
@@ -361,8 +366,23 @@ class IncidentAbandoned(IncidentEvent):
     event_type: Literal["IncidentAbandoned"] = "IncidentAbandoned"
 
 
+def _is_stale_lease(incident: Incident, ctx: TransitionContext) -> bool:
+    if incident.owner_lease is None or ctx.owner_lease is None:
+        return False
+    if ctx.owner_lease.fence < incident.owner_lease.fence:
+        return True
+    return (
+        ctx.owner_lease.fence == incident.owner_lease.fence
+        and ctx.owner_lease.token != incident.owner_lease.token
+    )
+
+
 def _effective_lease(incident: Incident, ctx: TransitionContext) -> OwnerLease | None:
-    return ctx.owner_lease if ctx.owner_lease is not None else incident.owner_lease
+    if ctx.owner_lease is None:
+        return incident.owner_lease
+    if _is_stale_lease(incident, ctx):
+        return incident.owner_lease
+    return ctx.owner_lease
 
 
 def _effective_evidence(
@@ -388,6 +408,8 @@ class GuardSpec:
 
 
 def _check_valid_lease(incident: Incident, ctx: TransitionContext) -> str | None:
+    if _is_stale_lease(incident, ctx):
+        return "stale owner lease fence cannot override newer lease"
     lease = _effective_lease(incident, ctx)
     if lease is None or not lease.is_valid_at(ctx.now):
         return "valid non-expired owner lease required"
@@ -654,10 +676,14 @@ def transition(
 
 def compute_fingerprint(alert: SourceAlert) -> str:
     """Compute a deterministic SHA-256 fingerprint from alertname, namespace, and service."""
-    canonical = (
-        f"{alert.alertname.strip().lower()}\x1f"
-        f"{alert.namespace.strip().lower()}\x1f"
-        f"{alert.service.strip().lower()}"
+    canonical = json.dumps(
+        [
+            alert.alertname.strip().lower(),
+            alert.namespace.strip().lower(),
+            alert.service.strip().lower(),
+        ],
+        separators=(",", ":"),
+        ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -676,22 +702,28 @@ def correlate_alert(
     if window < timedelta(0):
         raise ValueError("deduplication window must be non-negative")
 
+    now_utc = now.astimezone(UTC)
     fingerprint = compute_fingerprint(alert)
     matches = [
         inc
         for inc in existing_incidents
         if inc.fingerprint == fingerprint
         and inc.state not in TERMINAL_STATES
-        and timedelta(0) <= (now - inc.last_seen_at) <= window
+        and timedelta(0) <= (now_utc - inc.last_seen_at.astimezone(UTC)) <= window
     ]
 
     if matches:
-        target = max(matches, key=lambda inc: inc.last_seen_at)
+        target = max(matches, key=lambda inc: inc.last_seen_at.astimezone(UTC))
+        latest_seen = (
+            now
+            if now_utc >= target.last_seen_at.astimezone(UTC)
+            else target.last_seen_at
+        )
         updated = target.model_copy(
             update={
                 "source_alerts": target.source_alerts + (alert,),
                 "updated_at": now,
-                "last_seen_at": max(target.last_seen_at, now),
+                "last_seen_at": latest_seen,
             }
         )
         event: IncidentEvent = AlertCorrelated(

@@ -1652,7 +1652,11 @@ def test_random_walk_ten_thousand_attempts_never_reaches_invalid_state(
 
 
 _non_empty_label = st.text(
-    alphabet=st.characters(whitelist_categories=("Ll", "Lu", "Nd"), whitelist_characters="-_"),
+    alphabet=st.characters(
+        codec="ascii",
+        categories=("Ll", "Lu", "Nd"),
+        include_characters="-_",
+    ),
     min_size=1,
     max_size=20,
 )

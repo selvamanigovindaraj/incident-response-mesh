@@ -239,7 +239,7 @@ Concrete event subclasses (each pins its `event_type` as a `Literal` matching th
 
 - **`compute_fingerprint(alert: SourceAlert) -> str`:**
   - Normalizes `alertname`, `namespace`, and `service` via `.strip().lower()`.
-  - Joins with ASCII unit separator `\x1f` (`f"{name}\x1f{ns}\x1f{svc}"`) and returns `hashlib.sha256(...).hexdigest()`.
+  - Encodes `[name, ns, svc]` unambiguously via compact JSON (`json.dumps(..., separators=(",", ":"), ensure_ascii=False)`) and returns `hashlib.sha256(...).hexdigest()`.
 - **`correlate_alert(...) -> tuple[Incident, IncidentEvent, bool]`:**
   ```python
   def correlate_alert(

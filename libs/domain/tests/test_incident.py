@@ -507,3 +507,193 @@ def test_fingerprinting_creates_new_incident_after_window_or_terminal_or_differe
     )
     assert is_new_term is True
     assert inc_after_term.id != abandoned.id
+
+
+def test_lease_expiry_and_correlation_use_absolute_utc_across_dst_fold() -> None:
+    from zoneinfo import ZoneInfo
+
+    ny = ZoneInfo("America/New_York")
+    # 2026-11-01 01:30 EDT (fold=0, 05:30Z) vs 01:30 EST (fold=1, 06:30Z): 60m apart in UTC
+    fold0 = datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=0)
+    fold1 = datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=1)
+
+    lease_expiring_at_fold0 = OwnerLease(
+        owner_id="worker-1",
+        token="tok-dst",
+        fence=1,
+        expires_at=fold0,
+    )
+    assert lease_expiring_at_fold0.is_valid_at(fold1) is False
+
+    lease_expiring_at_fold1 = OwnerLease(
+        owner_id="worker-1",
+        token="tok-dst-2",
+        fence=1,
+        expires_at=fold1,
+    )
+    assert lease_expiring_at_fold1.is_valid_at(fold0) is True
+
+    # 30-minute window must NOT correlate alerts 60 minutes apart across the DST fold
+    inc1, _, is_new1 = correlate_alert(
+        _alert(fired_at=fold0),
+        existing_incidents=(),
+        window=timedelta(minutes=30),
+        now=fold0,
+    )
+    assert is_new1 is True
+    inc2, _, is_new2 = correlate_alert(
+        _alert(fired_at=fold1),
+        existing_incidents=(inc1,),
+        window=timedelta(minutes=30),
+        now=fold1,
+    )
+    assert is_new2 is True
+    assert inc2.id != inc1.id
+
+    # 90-minute window DOES correlate across the DST fold and advances last_seen_at to fold1
+    inc3, _, is_new3 = correlate_alert(
+        _alert(fired_at=fold1),
+        existing_incidents=(inc1,),
+        window=timedelta(minutes=90),
+        now=fold1,
+    )
+    assert is_new3 is False
+    assert inc3.id == inc1.id
+    assert inc3.last_seen_at.astimezone(UTC) == fold1.astimezone(UTC)
+
+
+def test_stale_lease_fence_rejected_and_cannot_override_newer_lease() -> None:
+    inc = _new_incident()
+    newer_lease = OwnerLease(
+        owner_id="worker-2",
+        token="tok-2",
+        fence=2,
+        expires_at=T0 + timedelta(seconds=300),
+    )
+    stale_lease = OwnerLease(
+        owner_id="worker-1",
+        token="tok-1",
+        fence=1,
+        expires_at=T0 + timedelta(seconds=600),
+    )
+    conflicting_same_fence = OwnerLease(
+        owner_id="worker-3",
+        token="tok-different",
+        fence=2,
+        expires_at=T0 + timedelta(seconds=600),
+    )
+
+    inc, _ = transition(
+        inc,
+        IncidentState.TRIAGING,
+        TransitionContext(now=T0, actor="w2", owner_lease=newer_lease),
+    )
+    inc, _ = transition(
+        inc,
+        IncidentState.DIAGNOSED,
+        TransitionContext(now=T0, actor="w2", evidence_refs=(_evidence(T0),)),
+    )
+    inc, _ = transition(
+        inc,
+        IncidentState.REMEDIATION_PROPOSED,
+        TransitionContext(now=T0, actor="w2", remediation_plan=_plan(now=T0)),
+    )
+    awaiting, _ = transition(
+        inc,
+        IncidentState.AWAITING_APPROVAL,
+        TransitionContext(now=T0, actor="w2"),
+    )
+
+    # Lower fence cannot start remediation
+    with pytest.raises(GuardViolationError) as exc_stale:
+        transition(
+            awaiting,
+            IncidentState.REMEDIATING,
+            TransitionContext(
+                now=T0 + timedelta(seconds=5),
+                actor="w1",
+                owner_lease=stale_lease,
+                remediation_plan=_plan(approved=True, policy_passed=True, now=T0),
+            ),
+        )
+    assert exc_stale.value.failed_guards == ("has_valid_lease",)
+
+    # Same fence with different token is also rejected
+    with pytest.raises(GuardViolationError) as exc_conflict:
+        transition(
+            awaiting,
+            IncidentState.REMEDIATING,
+            TransitionContext(
+                now=T0 + timedelta(seconds=5),
+                actor="w3",
+                owner_lease=conflicting_same_fence,
+                remediation_plan=_plan(approved=True, policy_passed=True, now=T0),
+            ),
+        )
+    assert exc_conflict.value.failed_guards == ("has_valid_lease",)
+
+    # Non-lease-guarded transition with stale ctx lease does NOT downgrade stored fence
+    escalated, _ = transition(
+        awaiting,
+        IncidentState.ESCALATED,
+        TransitionContext(
+            now=T0 + timedelta(seconds=5),
+            actor="human",
+            reason="manual escalation",
+            owner_lease=stale_lease,
+        ),
+    )
+    assert escalated.owner_lease is not None
+    assert escalated.owner_lease.fence == 2
+
+    # Same-token renewal and strictly higher fence both succeed
+    renewed_lease = newer_lease.model_copy(
+        update={"expires_at": T0 + timedelta(seconds=600)}
+    )
+    remediating, _ = transition(
+        awaiting,
+        IncidentState.REMEDIATING,
+        TransitionContext(
+            now=T0 + timedelta(seconds=10),
+            actor="w2",
+            owner_lease=renewed_lease,
+            remediation_plan=_plan(approved=True, policy_passed=True, now=T0),
+        ),
+    )
+    assert remediating.owner_lease == renewed_lease
+
+    higher_lease = OwnerLease(
+        owner_id="worker-4",
+        token="tok-4",
+        fence=3,
+        expires_at=T0 + timedelta(seconds=900),
+    )
+    resolved, _ = transition(
+        remediating,
+        IncidentState.RESOLVED,
+        TransitionContext(
+            now=T0 + timedelta(seconds=20),
+            actor="w4",
+            owner_lease=higher_lease,
+        ),
+    )
+    assert resolved.owner_lease == higher_lease
+
+
+def test_fingerprint_encoding_is_unambiguous_with_special_separators() -> None:
+    fp1 = compute_fingerprint(_alert(alertname="a\x1fb", namespace="c", service="d"))
+    fp2 = compute_fingerprint(_alert(alertname="a", namespace="b\x1fc", service="d"))
+    assert fp1 != fp2
+
+
+def test_fingerprint_unicode_strip_lower_contract() -> None:
+    fp_upper = compute_fingerprint(
+        _alert(alertname="  CAFÉ ", namespace="straße", service="Checkout")
+    )
+    fp_lower = compute_fingerprint(
+        _alert(alertname="café", namespace="  Straße  ", service="checkout")
+    )
+    assert fp_upper == fp_lower
+    assert compute_fingerprint(_alert(alertname="straße")) != compute_fingerprint(
+        _alert(alertname="strasse")
+    )

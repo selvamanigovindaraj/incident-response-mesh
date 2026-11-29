@@ -34,6 +34,7 @@ class _StepInput:
     delta_seconds: int
     include_valid_lease: bool
     include_expired_lease: bool
+    fence: int
     include_evidence: bool
     plan_mode: str  # "none" | "unapproved" | "approved_no_policy" | "approved_policy"
     reason: str | None
@@ -45,6 +46,7 @@ _step_strategy = st.builds(
     delta_seconds=st.integers(min_value=1, max_value=120),
     include_valid_lease=st.booleans(),
     include_expired_lease=st.booleans(),
+    fence=st.integers(min_value=1, max_value=5),
     include_evidence=st.booleans(),
     plan_mode=st.sampled_from(
         ["none", "unapproved", "approved_no_policy", "approved_policy"]
@@ -58,15 +60,15 @@ def _build_ctx(step: _StepInput, now: datetime) -> TransitionContext:
     if step.include_valid_lease:
         lease = OwnerLease(
             owner_id="worker-prop",
-            token="tok-prop",
-            fence=1,
+            token=f"tok-prop-{step.fence}",
+            fence=step.fence,
             expires_at=now + timedelta(seconds=300),
         )
     elif step.include_expired_lease:
         lease = OwnerLease(
             owner_id="worker-prop",
-            token="tok-expired",
-            fence=1,
+            token=f"tok-expired-{step.fence}",
+            fence=step.fence,
             expires_at=now - timedelta(seconds=1),
         )
 
@@ -198,6 +200,9 @@ def test_random_walk_ten_thousand_attempts_never_reaches_invalid_state(
         assert type(event) is spec.event_type
         assert event.from_state is prev_state
         assert event.to_state is step.target
+        # Fence token is monotonically non-decreasing across transitions
+        if current.owner_lease is not None and next_inc.owner_lease is not None:
+            assert next_inc.owner_lease.fence >= current.owner_lease.fence
         current = next_inc
 
 
