@@ -2,6 +2,10 @@
 config-docs:
 	cd libs/config && uv run python -m config.docs > ../../docs/config.md
 
+.PHONY: incident-diagram
+incident-diagram:
+	cd libs/domain && uv run python -m domain.diagram > ../../docs/incident-lifecycle.md
+
 .PHONY: deps-up
 deps-up:
 	docker compose up -d --wait
