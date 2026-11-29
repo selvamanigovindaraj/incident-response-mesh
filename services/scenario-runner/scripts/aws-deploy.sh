@@ -3,8 +3,8 @@ set -e
 
 KEY_NAME="irm-sandbox-key"
 SG_NAME="irm-sandbox-sg"
-INSTANCE_TYPE="t3.xlarge"
-AMI_ID="ami-040dc3b259ece28c6" # Ubuntu 22.04 LTS in us-east-1
+INSTANCE_TYPE="${INSTANCE_TYPE:-t3a.xlarge}"
+AMI_ID="${AMI_ID:-$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/hvm/ebs-gp2/ami-id --query 'Parameter.Value' --output text)}"
 KEY_PATH="$HOME/.ssh/$KEY_NAME.pem"
 
 echo "==> 1. Setting up SSH Key Pair..."
@@ -56,6 +56,7 @@ INSTANCE_ID=$(aws ec2 run-instances \
     --security-group-ids "$SG_ID" \
     --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":30,"VolumeType":"gp3"}}]' \
     --instance-market-options '{"MarketType":"spot"}' \
+    --instance-initiated-shutdown-behavior terminate \
     --user-data "$USER_DATA" \
     --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=irm-sandbox}]' \
     --query 'Instances[0].InstanceId' \
@@ -81,11 +82,19 @@ SSH_OPTS="-i $KEY_PATH -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/nu
 ssh $SSH_OPTS ubuntu@$PUBLIC_IP "cloud-init status --wait"
 
 echo "==> 6. Syncing code to AWS..."
-rsync -avz --exclude '.git' --exclude '.gemini' -e "ssh $SSH_OPTS" ./ ubuntu@$PUBLIC_IP:~/incident-response-mesh/
+rsync -avz \
+    --exclude '.git' \
+    --exclude '.gemini' \
+    --exclude '.venv' \
+    --exclude '**/__pycache__' \
+    --exclude '.pytest_cache' \
+    --exclude '.mypy_cache' \
+    --exclude '.ruff_cache' \
+    -e "ssh $SSH_OPTS" ./ ubuntu@$PUBLIC_IP:~/incident-response-mesh/
 
 echo "==> 7. Bootstrapping Cluster on AWS (this will take 5-10 minutes)..."
 # We run it in a login shell or with sg docker to ensure group permissions apply without reconnecting
-ssh $SSH_OPTS ubuntu@$PUBLIC_IP "cd incident-response-mesh && sg docker -c 'make cluster-up victim-up monitoring-up chaos-up'"
+ssh $SSH_OPTS ubuntu@$PUBLIC_IP "cd incident-response-mesh && sg docker -c 'make cluster-up backbone-up ingestor-up monitoring-up victim-up chaos-up'"
 
 echo "=========================================================="
 echo "✅ DEPLOYMENT COMPLETE!"

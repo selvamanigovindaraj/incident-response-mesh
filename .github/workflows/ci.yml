@@ -54,6 +54,17 @@ jobs:
               - 'libs/config/**'
               - 'pyproject.toml'
               - 'uv.lock'
+            services_ingestor:
+              - 'services/ingestor/**'
+              - 'libs/adapters/**'
+              - 'libs/config/**'
+              - 'libs/domain/**'
+              - 'libs/events/**'
+              - 'libs/ports/**'
+              - 'services/scenario-runner/tests/fixtures/alerts/**'
+              - 'docker-compose.yml'
+              - 'pyproject.toml'
+              - 'uv.lock'
             services_scenario_runner:
               - 'services/scenario-runner/**'
               - 'libs/config/**'
@@ -138,7 +149,7 @@ jobs:
         run: uv run mypy . --strict || true # Allow fail while libs/core is intentionally broken
 
       - name: Start stateful dependencies (Compose)
-        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db'
+        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'services_ingestor'
         run: docker compose up -d --wait
 
       - name: Test
@@ -156,18 +167,24 @@ jobs:
           git diff --exit-code ../../docs/incident-lifecycle.md
 
       - name: Teardown stateful dependencies (Compose)
-        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db')
+        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'services_ingestor')
         run: docker compose down -v
 
   docker-build:
     needs: detect-changes
-    if: contains(needs.detect-changes.outputs.packages, 'services_hello_world')
+    if: contains(needs.detect-changes.outputs.packages, 'services_hello_world') || contains(needs.detect-changes.outputs.packages, 'services_ingestor')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build
-        run: docker build -t hello-world:test -f services/hello-world/Dockerfile .
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@v0.3.1
-      - name: Scan Container Image
-        run: trivy image hello-world:test --exit-code 1 --severity HIGH,CRITICAL
+      - name: Build and Scan hello-world
+        if: contains(needs.detect-changes.outputs.packages, 'services_hello_world')
+        run: |
+          docker build -t hello-world:test -f services/hello-world/Dockerfile .
+          trivy image hello-world:test --exit-code 1 --severity HIGH,CRITICAL
+      - name: Build and Scan ingestor
+        if: contains(needs.detect-changes.outputs.packages, 'services_ingestor')
+        run: |
+          docker build -t ingestor:test -f services/ingestor/Dockerfile .
+          trivy image ingestor:test --exit-code 1 --severity HIGH,CRITICAL

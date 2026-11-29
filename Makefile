@@ -35,6 +35,38 @@ backbone-down: check-prereqs
 	helm uninstall mesh-backbone -n mesh-system || true
 	kubectl delete namespace mesh-system --ignore-not-found
 
+.PHONY: ingestor-secret
+ingestor-secret: check-prereqs
+	@TOKEN="$${INGESTOR_WEBHOOK_TOKEN:-$$(openssl rand -hex 24 2>/dev/null || echo irm-local-webhook-bearer)}"; \
+	if kubectl get secret ingestor-webhook-token -n mesh-system >/dev/null 2>&1 && [ -z "$${INGESTOR_WEBHOOK_TOKEN:-}" ]; then \
+		TOKEN="$$(kubectl get secret ingestor-webhook-token -n mesh-system -o jsonpath='{.data.token}' | base64 -d)"; \
+	fi; \
+	kubectl create namespace mesh-system --dry-run=client -o yaml | kubectl apply -f -; \
+	kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -; \
+	kubectl create secret generic ingestor-webhook-token --from-literal=token="$$TOKEN" -n mesh-system --dry-run=client -o yaml | kubectl apply -f -; \
+	kubectl create secret generic ingestor-webhook-token --from-literal=token="$$TOKEN" -n monitoring --dry-run=client -o yaml | kubectl apply -f -
+
+.PHONY: ingestor-build
+ingestor-build: check-prereqs
+	docker build -t localhost:5001/ingestor:local -f services/ingestor/Dockerfile .
+	docker push localhost:5001/ingestor:local
+
+.PHONY: ingestor-up
+ingestor-up: ingestor-secret ingestor-build
+	helm upgrade --install mesh-ingestor infra/ingestor \
+		--namespace mesh-system --create-namespace \
+		-f infra/ingestor/values-local.yaml
+	@echo "Waiting for ingestor rollout in mesh-system..."
+	kubectl rollout status deployment/ingestor -n mesh-system --timeout=3m
+
+.PHONY: ingestor-down
+ingestor-down: check-prereqs
+	helm uninstall mesh-ingestor -n mesh-system || true
+
+.PHONY: bus-tail
+bus-tail: check-prereqs
+	kubectl exec -n mesh-system redis-0 -- redis-cli XREAD BLOCK 0 STREAMS mesh.alerts.v1 0-0
+
 .PHONY: check-prereqs
 check-prereqs:
 	@command -v docker >/dev/null 2>&1 || { echo >&2 "docker is required but not installed. Aborting."; exit 1; }
@@ -86,7 +118,7 @@ victim-smoke: check-prereqs
 	./services/scenario-runner/scripts/smoke-test.sh
 
 .PHONY: monitoring-up
-monitoring-up: check-prereqs
+monitoring-up: check-prereqs ingestor-secret
 	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 	helm repo update prometheus-community
 	helm upgrade --install prometheus prometheus-community/kube-prometheus-stack --version 62.3.1 \
@@ -139,3 +171,11 @@ scenario:
 .PHONY: validate
 validate:
 	cd services/scenario-runner && uv run python scenarios/validate.py
+
+.PHONY: aws-up
+aws-up:
+	./services/scenario-runner/scripts/aws-deploy.sh
+
+.PHONY: aws-down
+aws-down:
+	./services/scenario-runner/scripts/aws-teardown.sh
