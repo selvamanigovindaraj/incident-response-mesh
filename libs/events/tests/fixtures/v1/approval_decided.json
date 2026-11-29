@@ -1,0 +1,1 @@
+{"approval_id":"apr-001","approved":true,"causation_id":"evt-005","decided_by":"oncall-alice","event_id":"evt-006","event_type":"ApprovalDecided","incident_id":"inc-001","occurred_at":"2026-11-29T10:00:05Z","plan_id":"plan-001","produced_by":"hitl-gateway","reason":"Verified bad release","schema_version":"1.0"}

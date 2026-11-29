@@ -43,6 +43,12 @@ jobs:
               - 'docs/incident-lifecycle.md'
               - 'pyproject.toml'
               - 'uv.lock'
+            libs_events:
+              - 'libs/events/**'
+              - 'libs/ports/**'
+              - 'libs/domain/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
             services_hello_world:
               - 'services/hello-world/**'
               - 'libs/config/**'

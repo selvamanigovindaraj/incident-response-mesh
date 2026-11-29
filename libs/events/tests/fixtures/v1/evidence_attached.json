@@ -1,0 +1,1 @@
+{"causation_id":"evt-003","collected_at":"2026-11-29T10:00:03Z","event_id":"evt-004","event_type":"EvidenceAttached","incident_id":"inc-001","kind":"logs","occurred_at":"2026-11-29T10:00:03Z","produced_by":"triage-agent","ref_id":"ev-001","schema_version":"1.0","summary":"HTTP 502 spike from payment-gateway","uri":"blob://ev-001"}

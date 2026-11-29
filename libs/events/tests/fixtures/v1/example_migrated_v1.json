@@ -1,0 +1,1 @@
+{"causation_id":"evt-root-1","event_id":"evt-ex-001","event_type":"ExampleMigratedEvent","incident_id":"inc-ex-001","occurred_at":"2026-11-29T10:00:00Z","produced_by":"legacy-worker","schema_version":"1.0","summary":"db latency spike"}

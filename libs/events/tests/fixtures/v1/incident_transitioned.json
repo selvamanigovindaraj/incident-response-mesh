@@ -1,0 +1,1 @@
+{"actor":"triage-agent","causation_id":"evt-002","event_id":"evt-003","event_type":"IncidentTransitioned","from_state":"DETECTED","incident_id":"inc-001","lease_fence":1,"occurred_at":"2026-11-29T10:00:02Z","produced_by":"triage-agent","reason":null,"schema_version":"1.0","to_state":"TRIAGING"}

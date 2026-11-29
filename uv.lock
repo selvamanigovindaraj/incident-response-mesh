@@ -13,6 +13,7 @@ members = [
     "core",
     "db",
     "domain",
+    "events",
     "hello-world",
     "incident-response-mesh",
     "ports",
@@ -574,6 +575,45 @@ dev = [
     { name = "hypothesis", specifier = ">=6.100.0" },
     { name = "mypy", specifier = ">=2.3.1" },
     { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest-cov", specifier = ">=4.1.0" },
+    { name = "ruff", specifier = ">=0.16.5" },
+    { name = "tzdata", specifier = ">=2024.1" },
+]
+
+[[package]]
+name = "events"
+version = "0.1.0"
+source = { editable = "libs/events" }
+dependencies = [
+    { name = "domain" },
+    { name = "ports" },
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "mypy" },
+    { name = "ports-testing" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+    { name = "tzdata" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "domain", editable = "libs/domain" },
+    { name = "ports", editable = "libs/ports" },
+    { name = "pydantic", specifier = ">=2.0.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "mypy", specifier = ">=2.3.1" },
+    { name = "ports-testing", editable = "libs/ports-testing" },
+    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest-asyncio", specifier = ">=0.23.0" },
     { name = "pytest-cov", specifier = ">=4.1.0" },
     { name = "ruff", specifier = ">=0.16.5" },
     { name = "tzdata", specifier = ">=2024.1" },
