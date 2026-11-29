@@ -1,0 +1,1 @@
+{"causation_id":"evt-001","event_id":"evt-002","event_type":"IncidentCreated","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","incident_id":"inc-001","initial_state":"DETECTED","occurred_at":"2026-11-29T10:00:01Z","produced_by":"incident-coordinator","schema_version":"1.0","severity":"SEV1","source_alert_count":1}

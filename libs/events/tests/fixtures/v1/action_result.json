@@ -1,0 +1,1 @@
+{"action_id":"act-001","causation_id":"evt-007","error":null,"event_id":"evt-008","event_type":"ActionResult","incident_id":"inc-001","occurred_at":"2026-11-29T10:00:07Z","output_ref":"blob://act-001-out","plan_id":"plan-001","produced_by":"remediation-executor","schema_version":"1.0","succeeded":true,"summary":"Rollout undo completed cleanly"}
