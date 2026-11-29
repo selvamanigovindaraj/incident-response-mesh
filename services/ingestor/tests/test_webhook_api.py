@@ -419,9 +419,25 @@ def test_main_invokes_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_app = object()
     monkeypatch.setattr("ingestor.main.uvicorn.run", run_mock)
     monkeypatch.setattr("ingestor.main.create_app", lambda: fake_app)
-    monkeypatch.setenv("INGESTOR_HOST", "127.0.0.1")
-    monkeypatch.setenv("INGESTOR_PORT", "9090")
+    monkeypatch.setenv("INGESTOR_LISTEN_HOST", "127.0.0.1")
+    monkeypatch.setenv("INGESTOR_LISTEN_PORT", "9090")
 
     main()
 
     run_mock.assert_called_once_with(fake_app, host="127.0.0.1", port=9090)
+
+
+def test_main_ignores_k8s_service_link_ingestor_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_mock = MagicMock()
+    fake_app = object()
+    monkeypatch.setattr("ingestor.main.uvicorn.run", run_mock)
+    monkeypatch.setattr("ingestor.main.create_app", lambda: fake_app)
+    monkeypatch.delenv("INGESTOR_LISTEN_HOST", raising=False)
+    monkeypatch.delenv("INGESTOR_LISTEN_PORT", raising=False)
+    monkeypatch.setenv("INGESTOR_PORT", "tcp://10.43.110.4:8080")
+
+    main()
+
+    run_mock.assert_called_once_with(fake_app, host="0.0.0.0", port=8080)

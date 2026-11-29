@@ -21,7 +21,7 @@ Front-door FastAPI service for the Incident Response Mesh. Receives Prometheus A
 | `QUEUE__BACKEND` | No | Queue backend (`memory` or `redis`). |
 | `QUEUE__REDIS_URL` | When `redis` | Redis connection URL (e.g. `redis://localhost:6379/0`). |
 | `QUEUE__DEDUP_WINDOW_SECONDS` | No | Bus-level idempotency deduplication window in seconds (default `300`, `3600` in `cluster` overlay). |
-| `INGESTOR_HOST` / `INGESTOR_PORT` | No | Uvicorn bind host/port (defaults `0.0.0.0:8080`). |
+| `INGESTOR_LISTEN_HOST` / `INGESTOR_LISTEN_PORT` | No | Uvicorn bind host/port (defaults `0.0.0.0:8080`). |
 | `LOG_LEVEL` | No | Python logging level (default `INFO`). |
 
 ## Observing Events on the Bus (`mesh.alerts.v1`)

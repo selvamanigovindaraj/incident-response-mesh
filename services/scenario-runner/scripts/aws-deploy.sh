@@ -8,12 +8,26 @@ AMI_ID="${AMI_ID:-$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/s
 KEY_PATH="$HOME/.ssh/$KEY_NAME.pem"
 
 echo "==> 1. Setting up SSH Key Pair..."
-if [ ! -f "$KEY_PATH" ]; then
+AWS_KEY_EXISTS=false
+if aws ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null 2>&1; then
+    AWS_KEY_EXISTS=true
+fi
+
+if [ "$AWS_KEY_EXISTS" = true ] && [ -f "$KEY_PATH" ]; then
+    echo "Key pair already exists in AWS and locally."
+else
+    if [ "$AWS_KEY_EXISTS" = true ]; then
+        echo "Orphaned AWS key pair found without local key file; recreating..."
+        aws ec2 delete-key-pair --key-name "$KEY_NAME" >/dev/null 2>&1 || true
+    fi
+    if [ -f "$KEY_PATH" ]; then
+        echo "Stale local key file found without AWS key pair; removing..."
+        rm -f "$KEY_PATH"
+    fi
+    mkdir -p "$(dirname "$KEY_PATH")"
     aws ec2 create-key-pair --key-name "$KEY_NAME" --query 'KeyMaterial' --output text > "$KEY_PATH"
     chmod 400 "$KEY_PATH"
     echo "Created key pair: $KEY_NAME"
-else
-    echo "Key pair already exists locally."
 fi
 
 echo "==> 2. Setting up Security Group..."

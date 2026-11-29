@@ -13,8 +13,8 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    host = os.environ.get("INGESTOR_HOST", "0.0.0.0")
-    port = int(os.environ.get("INGESTOR_PORT", "8080"))
+    host = os.environ.get("INGESTOR_LISTEN_HOST", "0.0.0.0")
+    port = int(os.environ.get("INGESTOR_LISTEN_PORT", "8080"))
     uvicorn.run(create_app(), host=host, port=port)
 
 
