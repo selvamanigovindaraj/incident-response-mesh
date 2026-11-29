@@ -122,3 +122,46 @@ def test_load_settings_exits_nonzero_with_field_named(
     captured = capsys.readouterr()
     assert "queue" in captured.err
     assert "redis_url" in captured.err
+
+
+def test_queue_dedup_window_default_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("QUEUE__DEDUP_WINDOW_SECONDS", raising=False)
+    settings = AppSettings(service_name="test-service")
+    assert settings.queue.dedup_window_seconds == 300.0
+
+    monkeypatch.setenv("QUEUE__DEDUP_WINDOW_SECONDS", "0")
+    zero_settings = AppSettings(service_name="test-service")
+    assert zero_settings.queue.dedup_window_seconds == 0.0
+
+    monkeypatch.setenv("QUEUE__DEDUP_WINDOW_SECONDS", "-1")
+    with pytest.raises(ValidationError):
+        AppSettings(service_name="test-service")
+
+
+def test_ingestor_webhook_token_parses_as_secret_ref(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from config.secrets import SecretRef
+
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("INGESTOR__WEBHOOK_TOKEN", "INGESTOR_WEBHOOK_TOKEN")
+    monkeypatch.setenv("INGESTOR_WEBHOOK_TOKEN", "super-secret-webhook-val")
+    settings = AppSettings(service_name="ingestor")
+    assert isinstance(settings.ingestor.webhook_token, SecretRef)
+    assert settings.ingestor.webhook_token.key == "INGESTOR_WEBHOOK_TOKEN"
+    assert "super-secret-webhook-val" not in repr(settings)
+
+
+def test_cluster_env_overlay_sets_ingestor_and_dedup_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "cluster")
+    monkeypatch.delenv("QUEUE__DEDUP_WINDOW_SECONDS", raising=False)
+    monkeypatch.delenv("INGESTOR__WEBHOOK_TOKEN", raising=False)
+    settings = AppSettings(service_name="ingestor")
+    assert settings.queue.dedup_window_seconds == 3600.0
+    assert settings.ingestor.webhook_token is not None
+    assert settings.ingestor.webhook_token.key == "INGESTOR_WEBHOOK_TOKEN"
