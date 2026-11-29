@@ -165,3 +165,36 @@ def test_cluster_env_overlay_sets_ingestor_and_dedup_window(
     assert settings.queue.dedup_window_seconds == 3600.0
     assert settings.ingestor.webhook_token is not None
     assert settings.ingestor.webhook_token.key == "INGESTOR_WEBHOOK_TOKEN"
+
+
+def test_runtime_settings_defaults_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("RUNTIME__GRAPHS", raising=False)
+    monkeypatch.delenv("RUNTIME__DEFAULT_RECURSION_LIMIT", raising=False)
+    settings = AppSettings(service_name="runtime-test")
+    assert settings.runtime.graphs == {}
+    assert settings.runtime.default_recursion_limit == 25
+
+    monkeypatch.setenv(
+        "RUNTIME__GRAPHS",
+        '{"toy":"runtime.examples.toy_graph:build_toy_graph"}',
+    )
+    monkeypatch.setenv("RUNTIME__DEFAULT_RECURSION_LIMIT", "40")
+    loaded = AppSettings(service_name="runtime-test")
+    assert loaded.runtime.graphs == {
+        "toy": "runtime.examples.toy_graph:build_toy_graph"
+    }
+    assert loaded.runtime.default_recursion_limit == 40
+
+
+@pytest.mark.parametrize("bad_limit", ["0", "-5"])
+def test_runtime_recursion_limit_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_limit: str,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("RUNTIME__DEFAULT_RECURSION_LIMIT", bad_limit)
+    with pytest.raises(ValidationError):
+        AppSettings(service_name="runtime-test")
