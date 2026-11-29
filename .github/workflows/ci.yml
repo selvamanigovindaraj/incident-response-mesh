@@ -49,6 +49,14 @@ jobs:
               - 'libs/domain/**'
               - 'pyproject.toml'
               - 'uv.lock'
+            libs_runtime:
+              - 'libs/runtime/**'
+              - 'libs/db/**'
+              - 'libs/config/**'
+              - 'libs/ports/**'
+              - 'docker-compose.yml'
+              - 'pyproject.toml'
+              - 'uv.lock'
             services_hello_world:
               - 'services/hello-world/**'
               - 'libs/config/**'
@@ -149,7 +157,7 @@ jobs:
         run: uv run mypy . --strict || true # Allow fail while libs/core is intentionally broken
 
       - name: Start stateful dependencies (Compose)
-        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'services_ingestor'
+        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'libs_runtime' || matrix.package == 'services_ingestor'
         run: docker compose up -d --wait
 
       - name: Test
@@ -167,7 +175,7 @@ jobs:
           git diff --exit-code ../../docs/incident-lifecycle.md
 
       - name: Teardown stateful dependencies (Compose)
-        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'services_ingestor')
+        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'libs_runtime' || matrix.package == 'services_ingestor')
         run: docker compose down -v
 
   docker-build:
