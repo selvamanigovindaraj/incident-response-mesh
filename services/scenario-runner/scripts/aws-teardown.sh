@@ -25,9 +25,9 @@ else
     echo "Security Group $SG_NAME not found."
 fi
 
-echo "==> 3. Deleting Key Pair from AWS (Local file kept at ~/.ssh/)..."
+echo "==> 3. Deleting Key Pair from AWS..."
 aws ec2 delete-key-pair --key-name "$KEY_NAME"
-    rm -f "~/.ssh/$KEY_NAME.pem" 2>/dev/null || true
+rm -f "$HOME/.ssh/$KEY_NAME.pem" 2>/dev/null || true
 echo "Deleted Key Pair: $KEY_NAME"
 
 echo "✅ Teardown complete!"

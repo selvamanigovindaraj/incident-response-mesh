@@ -23,6 +23,7 @@ class QueueSettings(BaseModel):
     backend: Literal["redis", "memory"] = "memory"
     redis_url: str | None = None
     max_deliveries: int = 3
+    dedup_window_seconds: float = Field(default=300.0, ge=0.0)
 
     @model_validator(mode="after")
     def _require_redis_url_when_redis(self) -> QueueSettings:
@@ -62,6 +63,10 @@ class ObservabilitySettings(BaseModel):
     otlp_endpoint: str | None = None
 
 
+class IngestorSettings(BaseModel):
+    webhook_token: SecretRef | None = None
+
+
 class AppSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_nested_delimiter="__",
@@ -77,6 +82,7 @@ class AppSettings(BaseSettings):
     postgres: PostgresSettings = Field(default_factory=PostgresSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
+    ingestor: IngestorSettings = Field(default_factory=IngestorSettings)
 
     def __init__(self, **kwargs: Any) -> None:
         # Resolve the env overlay file fresh on every instantiation (rather than

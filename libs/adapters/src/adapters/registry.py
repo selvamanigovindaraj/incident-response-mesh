@@ -89,14 +89,33 @@ class AdapterRegistry:
             if self._settings.queue.backend == "memory":
                 from ports_testing.fakes import InMemoryQueue
 
-                self._queues[key] = InMemoryQueue()
+                self._queues[key] = InMemoryQueue(
+                    dedup_window=self._settings.queue.dedup_window_seconds,
+                    max_retries=self._settings.queue.max_deliveries,
+                )
             else:
                 if not self._redis_client:
                     raise RuntimeError("Redis client not initialized")
                 from adapters.redis_queue import RedisStreamQueue
 
-                self._queues[key] = RedisStreamQueue(self._redis_client)
+                self._queues[key] = RedisStreamQueue(
+                    self._redis_client,
+                    dedup_window=self._settings.queue.dedup_window_seconds,
+                    max_deliveries=self._settings.queue.max_deliveries,
+                )
         return self._queues[key]
+
+    async def check_redis_health(self) -> bool:
+        """Return True if the queue backend is healthy (PING for Redis, True for memory)."""
+        if self._settings.queue.backend == "memory":
+            return True
+        if self._redis_client is None:
+            return False
+        try:
+            result = await self._redis_client.ping()
+            return bool(result)
+        except Exception:  # noqa: BLE001
+            return False
 
     def get_lock_service(self, key: str = "default") -> LockService:
         """Get or instantiate a LockService per settings.locks.backend."""

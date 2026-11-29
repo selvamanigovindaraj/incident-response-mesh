@@ -94,3 +94,50 @@ async def test_registry_memory_backend_needs_no_redis_client() -> None:
         assert isinstance(queue, Queue)
         lock = registry.get_lock_service("mem_lock")
         assert isinstance(lock, LockService)
+
+
+@pytest.mark.asyncio
+async def test_registry_passes_dedup_window_and_health_check_memory() -> None:
+    settings = _settings(
+        queue={
+            "backend": "memory",
+            "dedup_window_seconds": 42.0,
+            "max_deliveries": 5,
+        },
+        locks={"backend": "memory"},
+    )
+    async with AdapterRegistry(settings) as registry:
+        queue = registry.get_queue("mem_dedup")
+        assert getattr(queue, "dedup_window", None) == 42.0
+        assert getattr(queue, "max_retries", None) == 5
+        assert await registry.check_redis_health() is True
+
+
+@pytest.mark.asyncio
+async def test_registry_passes_dedup_window_and_health_check_redis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings(
+        queue={
+            "backend": "redis",
+            "redis_url": REDIS_URL,
+            "dedup_window_seconds": 120.0,
+            "max_deliveries": 5,
+        },
+        locks={"backend": "redis", "redis_url": REDIS_URL},
+    )
+    async with AdapterRegistry(settings) as registry:
+        queue = registry.get_queue("redis_dedup")
+        assert getattr(queue, "_dedup_window", None) == 120.0
+        assert getattr(queue, "_max_deliveries", None) == 5
+        assert await registry.check_redis_health() is True
+
+        async def _boom() -> bool:
+            raise ConnectionError("redis unreachable")
+
+        assert registry._redis_client is not None
+        monkeypatch.setattr(registry._redis_client, "ping", _boom)
+        assert await registry.check_redis_health() is False
+
+    # After stop, redis client is closed so health check returns False
+    assert await registry.check_redis_health() is False

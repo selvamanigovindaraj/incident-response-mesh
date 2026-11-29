@@ -1,0 +1,15 @@
+# Local k3d / AWS Spot k3d sandbox overrides
+replicaCount: 1
+
+image:
+  repository: irm-registry:5000/ingestor
+  tag: local
+  pullPolicy: Always
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
