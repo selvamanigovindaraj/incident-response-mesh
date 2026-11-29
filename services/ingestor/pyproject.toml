@@ -5,7 +5,7 @@ description = "Alertmanager webhook ingestor service for Incident Response Mesh"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "adapters",
+    "adapters[redis]",
     "config",
     "domain",
     "events",

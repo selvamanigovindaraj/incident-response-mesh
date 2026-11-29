@@ -946,7 +946,7 @@ name = "ingestor"
 version = "0.1.0"
 source = { editable = "services/ingestor" }
 dependencies = [
-    { name = "adapters" },
+    { name = "adapters", extra = ["redis"] },
     { name = "config" },
     { name = "domain" },
     { name = "events" },
@@ -971,7 +971,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "adapters", editable = "libs/adapters" },
+    { name = "adapters", extras = ["redis"], editable = "libs/adapters" },
     { name = "config", editable = "libs/config" },
     { name = "domain", editable = "libs/domain" },
     { name = "events", editable = "libs/events" },
