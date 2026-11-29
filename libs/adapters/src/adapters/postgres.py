@@ -9,9 +9,9 @@ class PgAuditSink(AuditSink):
     """PostgreSQL-backed AuditSink implementation.
 
     Table Schema:
-        The sink expects an `audit_events` table managed externally (e.g. via migrations):
+        The sink expects an `audit.audit_events` table managed externally (e.g. via migrations):
         ```sql
-        CREATE TABLE audit_events (
+        CREATE TABLE audit.audit_events (
             seq BIGSERIAL PRIMARY KEY,
             payload JSONB NOT NULL
         );
@@ -20,9 +20,9 @@ class PgAuditSink(AuditSink):
     Immutability Guarantees:
         Immutability is enforced at the database privilege level rather than purely
         in application logic. The DBA must revoke UPDATE and DELETE privileges on the
-        `audit_events` table from the application user role:
+        `audit.audit_events` table from the application user role:
         ```sql
-        REVOKE UPDATE, DELETE ON TABLE audit_events FROM <user>;
+        REVOKE UPDATE, DELETE ON TABLE audit.audit_events FROM <user>;
         ```
     """
 
@@ -37,7 +37,7 @@ class PgAuditSink(AuditSink):
         """
         async with self._pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "INSERT INTO audit_events (payload) VALUES (%s) RETURNING seq;",
+                "INSERT INTO audit.audit_events (payload) VALUES (%s) RETURNING seq;",
                 (json.dumps(event),),
             )
             result = await cur.fetchone()
@@ -52,7 +52,9 @@ class PgAuditSink(AuditSink):
         Satisfies the ports_testing async inspection hook/interfaces.
         """
         async with self._pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute("SELECT payload FROM audit_events ORDER BY seq ASC;")
+            await cur.execute(
+                "SELECT payload FROM audit.audit_events ORDER BY seq ASC;"
+            )
             rows = await cur.fetchall()
             # psycopg 3 might return dictionary or strings for jsonb, depending on setup
             # Since we inserted json string, it might come back as dict if column is jsonb and we configured it,

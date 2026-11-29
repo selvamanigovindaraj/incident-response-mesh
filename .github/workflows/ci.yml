@@ -20,6 +20,8 @@ jobs:
             libs_adapters:
               - 'libs/adapters/**'
               - 'libs/config/**'
+              - 'libs/db/**'
+              - 'docker-compose.yml'
               - 'pyproject.toml'
               - 'uv.lock'
             libs_config:
@@ -28,6 +30,12 @@ jobs:
               - 'uv.lock'
             libs_core:
               - 'libs/core/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            libs_db:
+              - 'libs/db/**'
+              - 'libs/config/**'
+              - 'docker-compose.yml'
               - 'pyproject.toml'
               - 'uv.lock'
             services_hello_world:
@@ -84,29 +92,6 @@ jobs:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.packages != '[]' && needs.detect-changes.outputs.packages != '' }}
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: irm_user
-          POSTGRES_PASSWORD: irm_password
-          POSTGRES_DB: irm_db
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     strategy:
       matrix:
         package: ${{ fromJSON(needs.detect-changes.outputs.packages) }}
@@ -141,12 +126,20 @@ jobs:
         working-directory: ${{ env.PKG_PATH }}
         run: uv run mypy . --strict || true # Allow fail while libs/core is intentionally broken
 
+      - name: Start stateful dependencies (Compose)
+        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db'
+        run: docker compose up -d --wait
+
       - name: Test
         working-directory: ${{ env.PKG_PATH }}
         env:
           APP_ENV: ci
           POSTGRES_DSN: postgresql://irm_user:irm_password@localhost:5432/irm_db
         run: uv run pytest --cov=. --cov-fail-under=80
+
+      - name: Teardown stateful dependencies (Compose)
+        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db')
+        run: docker compose down -v
 
   docker-build:
     needs: detect-changes

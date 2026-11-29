@@ -1,7 +1,9 @@
 import os
 from collections.abc import AsyncGenerator
 
+import pytest
 import pytest_asyncio
+from db.migrate import upgrade_head
 from psycopg_pool import AsyncConnectionPool
 
 from adapters.postgres import PgAuditSink
@@ -12,8 +14,15 @@ POSTGRES_DSN = os.environ.get(
 )
 
 
+@pytest.fixture(scope="session")
+def _apply_db_migrations() -> None:
+    upgrade_head(POSTGRES_DSN)
+
+
 @pytest_asyncio.fixture
-async def pg_pool() -> AsyncGenerator[AsyncConnectionPool, None]:
+async def pg_pool(
+    _apply_db_migrations: None,
+) -> AsyncGenerator[AsyncConnectionPool, None]:
     async with AsyncConnectionPool(POSTGRES_DSN) as pool:
         yield pool
 
@@ -22,31 +31,16 @@ async def pg_pool() -> AsyncGenerator[AsyncConnectionPool, None]:
 async def audit_sink(
     pg_pool: AsyncConnectionPool,
 ) -> AsyncGenerator[PgAuditSink, None]:
-    # Setup table for each test to ensure isolation
+    # Truncate migrated audit.audit_events table for test isolation (DDL owned by libs/db)
     async with pg_pool.connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute("DROP TABLE IF EXISTS audit_events;")
-            await cur.execute(
-                """
-                CREATE TABLE audit_events (
-                    seq BIGSERIAL PRIMARY KEY,
-                    payload JSONB NOT NULL
-                );
-                """
-            )
-            # Ensure immutability at DB level (although tests use superuser/owner typically,
-            # in a real setup we might revoke update/delete).
-            await cur.execute(
-                "REVOKE UPDATE, DELETE ON TABLE audit_events FROM public;"
-            )
-            # Commit explicitly so DDL changes persist across connections in the pool.
+            await cur.execute("TRUNCATE TABLE audit.audit_events RESTART IDENTITY;")
         await conn.commit()
 
     sink = PgAuditSink(pg_pool)
     yield sink
 
-    # Teardown
     async with pg_pool.connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute("DROP TABLE IF EXISTS audit_events;")
+            await cur.execute("TRUNCATE TABLE audit.audit_events RESTART IDENTITY;")
         await conn.commit()
