@@ -303,6 +303,7 @@ def test_awaiting_approval_rejection_loops() -> None:
     assert reproposed.remediation_plan is not None
     assert reproposed.remediation_plan.is_approved is False
     assert reproposed.remediation_plan.approved_by is None
+    assert reproposed.remediation_plan.approved_at is None
 
     # Reject back to diagnosis clears remediation_plan completely
     rediag, ev_diag = transition(
@@ -697,3 +698,171 @@ def test_fingerprint_unicode_strip_lower_contract() -> None:
     assert compute_fingerprint(_alert(alertname="straße")) != compute_fingerprint(
         _alert(alertname="strasse")
     )
+
+
+def test_source_alert_metadata_is_immutable_and_serializes_as_dict() -> None:
+    caller_labels = {"env": "prod"}
+    caller_annotations = {"summary": "high 5xx"}
+    alert = SourceAlert(
+        alertname="HighErrorRate",
+        namespace="victim",
+        service="checkout",
+        fired_at=T0,
+        labels=caller_labels,
+        annotations=caller_annotations,
+    )
+    inc, _, _ = correlate_alert(alert, (), timedelta(minutes=5), now=T0)
+
+    # Mutating caller's original dict must not mutate stored alert
+    caller_labels["env"] = "mutated"
+    caller_annotations["summary"] = "mutated"
+    assert inc.source_alerts[0].labels["env"] == "prod"
+    assert inc.source_alerts[0].annotations["summary"] == "high 5xx"
+
+    # Direct mutation on alert mapping raises TypeError
+    with pytest.raises(TypeError):
+        inc.source_alerts[0].labels["env"] = "staging"  # type: ignore[index]
+
+    # Serializes back to plain dict[str, str]
+    dumped = inc.model_dump()
+    assert dumped["source_alerts"][0]["labels"] == {"env": "prod"}
+    assert type(dumped["source_alerts"][0]["labels"]) is dict
+
+
+def test_blank_approver_rejected_even_when_approved_at_is_none() -> None:
+    with pytest.raises(ValidationError, match="approved_by"):
+        RemediationPlan(
+            plan_id="p-1",
+            summary="Restart pod",
+            actions=("kubectl delete pod x",),
+            approved_by="   ",
+            approved_at=None,
+        )
+
+
+def test_same_fence_token_with_earlier_expiry_is_rejected_as_stale() -> None:
+    inc = _new_incident()
+    extended_lease = OwnerLease(
+        owner_id="worker-1",
+        token="tok-1",
+        fence=2,
+        expires_at=T0 + timedelta(minutes=10),
+    )
+    older_expiry_lease = OwnerLease(
+        owner_id="worker-1",
+        token="tok-1",
+        fence=2,
+        expires_at=T0 + timedelta(minutes=5),
+    )
+    inc, _ = transition(
+        inc,
+        IncidentState.TRIAGING,
+        TransitionContext(now=T0, actor="w1", owner_lease=extended_lease),
+    )
+
+    with pytest.raises(GuardViolationError) as exc_info:
+        transition(
+            inc,
+            IncidentState.DIAGNOSED,
+            TransitionContext(
+                now=T0 + timedelta(minutes=4),
+                actor="w1",
+                owner_lease=older_expiry_lease,
+                evidence_refs=(_evidence(T0),),
+            ),
+        )
+    assert exc_info.value.failed_guards == ("has_valid_lease",)
+
+
+def test_superseded_plan_id_cannot_start_remediation() -> None:
+    inc = _new_incident()
+    plan_a_approved = RemediationPlan(
+        plan_id="plan-A",
+        summary="Old plan",
+        actions=("kubectl rollout undo deploy/a",),
+        approved_by="alice",
+        approved_at=T0,
+        policy_passed=True,
+    )
+    plan_b_pending = RemediationPlan(
+        plan_id="plan-B",
+        summary="Revised plan",
+        actions=("kubectl rollout undo deploy/b",),
+    )
+    inc, _ = transition(
+        inc,
+        IncidentState.TRIAGING,
+        TransitionContext(now=T0, actor="w", owner_lease=_lease(T0)),
+    )
+    inc, _ = transition(
+        inc,
+        IncidentState.DIAGNOSED,
+        TransitionContext(now=T0, actor="w", evidence_refs=(_evidence(T0),)),
+    )
+    inc, _ = transition(
+        inc,
+        IncidentState.REMEDIATION_PROPOSED,
+        TransitionContext(now=T0, actor="w", remediation_plan=plan_b_pending),
+    )
+    awaiting, _ = transition(
+        inc,
+        IncidentState.AWAITING_APPROVAL,
+        TransitionContext(now=T0, actor="w"),
+    )
+
+    with pytest.raises(GuardViolationError) as exc_info:
+        transition(
+            awaiting,
+            IncidentState.REMEDIATING,
+            TransitionContext(
+                now=T0 + timedelta(seconds=5),
+                actor="executor",
+                remediation_plan=plan_a_approved,
+            ),
+        )
+    assert "has_approved_plan" in exc_info.value.failed_guards
+
+
+def test_reason_only_escalation_ignores_expired_higher_fence_candidate() -> None:
+    inc = _new_incident()
+    valid_fence2 = OwnerLease(
+        owner_id="w2",
+        token="tok-2",
+        fence=2,
+        expires_at=T0 + timedelta(minutes=10),
+    )
+    expired_fence3 = OwnerLease(
+        owner_id="w3",
+        token="tok-3",
+        fence=3,
+        expires_at=T0 - timedelta(seconds=1),
+    )
+    triaging, _ = transition(
+        inc,
+        IncidentState.TRIAGING,
+        TransitionContext(now=T0, actor="w2", owner_lease=valid_fence2),
+    )
+    escalated, _ = transition(
+        triaging,
+        IncidentState.ESCALATED,
+        TransitionContext(
+            now=T0 + timedelta(seconds=5),
+            actor="human",
+            reason="needs review",
+            owner_lease=expired_fence3,
+        ),
+    )
+    # Escalation must preserve fence 2 rather than storing unvalidated expired fence 3
+    assert escalated.owner_lease == valid_fence2
+
+    reassigned, _ = transition(
+        escalated,
+        IncidentState.TRIAGING,
+        TransitionContext(
+            now=T0 + timedelta(seconds=10),
+            actor="w2",
+            owner_lease=valid_fence2,
+        ),
+    )
+    assert reassigned.state is IncidentState.TRIAGING
+    assert reassigned.owner_lease == valid_fence2

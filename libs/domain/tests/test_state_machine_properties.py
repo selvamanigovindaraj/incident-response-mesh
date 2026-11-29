@@ -200,8 +200,29 @@ def test_random_walk_ten_thousand_attempts_never_reaches_invalid_state(
         assert type(event) is spec.event_type
         assert event.from_state is prev_state
         assert event.to_state is step.target
-        # Fence token is monotonically non-decreasing across transitions
-        if current.owner_lease is not None and next_inc.owner_lease is not None:
+        # Independent domain invariants (do not rely solely on TRANSITIONS guard list)
+        if (
+            prev_state is IncidentState.TRIAGING
+            and step.target is IncidentState.DIAGNOSED
+        ):
+            assert len(next_inc.evidence_refs) >= 1
+        if step.target is IncidentState.REMEDIATING:
+            assert next_inc.owner_lease is not None
+            assert next_inc.owner_lease.is_valid_at(now)
+            assert next_inc.remediation_plan is not None
+            assert next_inc.remediation_plan.is_approved
+            assert next_inc.remediation_plan.policy_passed
+            if (
+                prev_state is IncidentState.AWAITING_APPROVAL
+                and current.remediation_plan is not None
+            ):
+                assert (
+                    next_inc.remediation_plan.plan_id
+                    == current.remediation_plan.plan_id
+                )
+        # Lease is never dropped and fence token is monotonically non-decreasing
+        if current.owner_lease is not None:
+            assert next_inc.owner_lease is not None
             assert next_inc.owner_lease.fence >= current.owner_lease.fence
         current = next_inc
 

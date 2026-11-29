@@ -11,19 +11,24 @@ _DOCS_FILE = Path(__file__).resolve().parents[3] / "docs" / "incident-lifecycle.
 def test_render_mermaid_includes_every_state_and_transition() -> None:
     output = render_mermaid()
     assert "# Incident Lifecycle State Machine" in output
-    assert "```mermaid" in output
-    assert "stateDiagram-v2" in output
-    assert "[*] --> DETECTED" in output
+    mermaid_lines = output.split("```mermaid\n", 1)[1].split("\n```", 1)[0].splitlines()
+    assert mermaid_lines[0] == "stateDiagram-v2"
+    assert "    [*] --> DETECTED" in mermaid_lines
 
     for terminal in sorted(TERMINAL_STATES, key=str):
-        assert f"{terminal} --> [*]" in output
+        assert f"    {terminal} --> [*]" in mermaid_lines
 
     for state in IncidentState:
         assert str(state) in output
 
     for (from_state, to_state), spec in TRANSITIONS.items():
-        edge_prefix = f"    {from_state} --> {to_state} : {spec.event_type.__name__}"
-        assert edge_prefix in output
+        guards = ", ".join(guard.name for guard in spec.guards)
+        guard_suffix = f" [{guards}]" if guards else ""
+        expected_line = (
+            f"    {from_state} --> {to_state} : "
+            f"{spec.event_type.__name__}{guard_suffix}"
+        )
+        assert expected_line in mermaid_lines
 
 
 def test_committed_diagram_matches_generated_output() -> None:

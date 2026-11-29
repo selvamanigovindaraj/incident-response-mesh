@@ -7,10 +7,36 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    field_validator,
+    model_validator,
+)
+
+
+def _freeze_str_mapping(value: Any) -> Mapping[str, str]:
+    if not isinstance(value, Mapping):
+        raise TypeError("value must be a mapping of str to str")
+    copied: dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise TypeError("mapping keys and values must be strings")
+        copied[k] = v
+    return MappingProxyType(copied)
+
+
+FrozenStrMapping = Annotated[
+    Mapping[str, str],
+    PlainValidator(_freeze_str_mapping),
+    PlainSerializer(lambda m: dict(m), return_type=dict[str, str]),
+]
 
 
 def _require_tz_aware(value: datetime) -> datetime:
@@ -67,8 +93,8 @@ class SourceAlert(BaseModel):
     namespace: str
     service: str
     fired_at: datetime
-    labels: dict[str, str] = Field(default_factory=dict)
-    annotations: dict[str, str] = Field(default_factory=dict)
+    labels: FrozenStrMapping = Field(default_factory=lambda: MappingProxyType({}))
+    annotations: FrozenStrMapping = Field(default_factory=lambda: MappingProxyType({}))
 
     @field_validator("alertname", "namespace", "service")
     @classmethod
@@ -148,6 +174,13 @@ class RemediationPlan(BaseModel):
     def _validate_actions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if not value or any(not action.strip() for action in value):
             raise ValueError("actions must contain at least one non-empty action")
+        return value
+
+    @field_validator("approved_by")
+    @classmethod
+    def _validate_approved_by(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("approved_by must be non-empty when provided")
         return value
 
     @field_validator("approved_at")
@@ -371,10 +404,14 @@ def _is_stale_lease(incident: Incident, ctx: TransitionContext) -> bool:
         return False
     if ctx.owner_lease.fence < incident.owner_lease.fence:
         return True
-    return (
-        ctx.owner_lease.fence == incident.owner_lease.fence
-        and ctx.owner_lease.token != incident.owner_lease.token
-    )
+    if ctx.owner_lease.fence == incident.owner_lease.fence:
+        if ctx.owner_lease.token != incident.owner_lease.token:
+            return True
+        if ctx.owner_lease.expires_at.astimezone(
+            UTC
+        ) < incident.owner_lease.expires_at.astimezone(UTC):
+            return True
+    return False
 
 
 def _effective_lease(incident: Incident, ctx: TransitionContext) -> OwnerLease | None:
@@ -429,6 +466,12 @@ def _check_remediation_plan(incident: Incident, ctx: TransitionContext) -> str |
 
 
 def _check_approved_plan(incident: Incident, ctx: TransitionContext) -> str | None:
+    if (
+        incident.remediation_plan is not None
+        and ctx.remediation_plan is not None
+        and ctx.remediation_plan.plan_id != incident.remediation_plan.plan_id
+    ):
+        return "remediation plan_id must match pending plan awaiting approval"
     plan = _effective_plan(incident, ctx)
     if plan is None or not plan.is_approved:
         return "approved remediation plan required"
@@ -650,10 +693,15 @@ def transition(
     if failed:
         raise GuardViolationError(incident.id, incident.state, to_state, failed)
 
+    next_lease = (
+        _effective_lease(incident, ctx)
+        if GUARD_VALID_LEASE in spec.guards
+        else incident.owner_lease
+    )
     updates: dict[str, Any] = {
         "state": to_state,
         "updated_at": ctx.now,
-        "owner_lease": _effective_lease(incident, ctx),
+        "owner_lease": next_lease,
         "evidence_refs": _effective_evidence(incident, ctx),
         "remediation_plan": _effective_plan(incident, ctx),
     }

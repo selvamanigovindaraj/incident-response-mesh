@@ -1262,10 +1262,14 @@ def transition(
 
 def compute_fingerprint(alert: SourceAlert) -> str:
     """Compute a deterministic SHA-256 fingerprint from alertname, namespace, and service."""
-    canonical = (
-        f"{alert.alertname.strip().lower()}\x1f"
-        f"{alert.namespace.strip().lower()}\x1f"
-        f"{alert.service.strip().lower()}"
+    canonical = json.dumps(
+        [
+            alert.alertname.strip().lower(),
+            alert.namespace.strip().lower(),
+            alert.service.strip().lower(),
+        ],
+        separators=(",", ":"),
+        ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
