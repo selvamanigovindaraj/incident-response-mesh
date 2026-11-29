@@ -38,6 +38,11 @@ jobs:
               - 'docker-compose.yml'
               - 'pyproject.toml'
               - 'uv.lock'
+            libs_domain:
+              - 'libs/domain/**'
+              - 'docs/incident-lifecycle.md'
+              - 'pyproject.toml'
+              - 'uv.lock'
             services_hello_world:
               - 'services/hello-world/**'
               - 'libs/config/**'
@@ -136,6 +141,13 @@ jobs:
           APP_ENV: ci
           POSTGRES_DSN: postgresql://irm_user:irm_password@localhost:5432/irm_db
         run: uv run pytest --cov=. --cov-fail-under=80
+
+      - name: Check incident lifecycle diagram is up to date
+        if: matrix.package == 'libs_domain'
+        working-directory: libs/domain
+        run: |
+          uv run python -m domain.diagram > ../../docs/incident-lifecycle.md
+          git diff --exit-code ../../docs/incident-lifecycle.md
 
       - name: Teardown stateful dependencies (Compose)
         if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db')
