@@ -21,6 +21,7 @@ members = [
     "ports-testing",
     "runtime",
     "scenario-runner",
+    "worker",
 ]
 
 [[package]]
@@ -2877,6 +2878,61 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/29/3a/a05bc57eadcd7e8e072d917888128e6d22e1203984afb21a8da3198982fe/websockets-17.4-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:868744c68e9342768888c7326604da2228c19bb6946aa46b5f9e1ac32ea8d40b", size = 218356, upload-time = "2026-10-30T15:10:31.432Z" },
     { url = "https://files.pythonhosted.org/packages/b2/49/eed86bfb8863093a82cbaa52c9159be1ce2374d5ace6fe1f8e8031567e7d/websockets-17.4-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:829bcaa90be8737c132d9515d6a466e8528e3b3d050d3f3466f36ea94d3beb48", size = 306838, upload-time = "2026-10-30T15:10:32.954Z" },
     { url = "https://files.pythonhosted.org/packages/eb/27/9db924cb0dbf22eade78d98fbae77790f9bf6bc729e6ab29aef9d68e4156/websockets-17.4-py3-none-any.whl", hash = "sha256:c6bd2c9781915592b209160d0f017d4c7c82ad53075e6b0c24d2a89299e7f9e9", size = 212900, upload-time = "2026-10-30T15:10:34.482Z" },
+]
+
+[[package]]
+name = "worker"
+version = "0.1.0"
+source = { editable = "services/worker" }
+dependencies = [
+    { name = "adapters", extra = ["redis"] },
+    { name = "config" },
+    { name = "db" },
+    { name = "events" },
+    { name = "fastapi" },
+    { name = "ports" },
+    { name = "prometheus-client" },
+    { name = "pydantic" },
+    { name = "runtime" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "httpx" },
+    { name = "mypy" },
+    { name = "ports-testing" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+    { name = "tzdata" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "adapters", extras = ["redis"], editable = "libs/adapters" },
+    { name = "config", editable = "libs/config" },
+    { name = "db", editable = "libs/db" },
+    { name = "events", editable = "libs/events" },
+    { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "ports", editable = "libs/ports" },
+    { name = "prometheus-client", specifier = ">=0.21.0" },
+    { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "runtime", editable = "libs/runtime" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "mypy", specifier = ">=1.9.0" },
+    { name = "ports-testing", editable = "libs/ports-testing" },
+    { name = "pytest", specifier = ">=8.0.0" },
+    { name = "pytest-asyncio", specifier = ">=0.23.0" },
+    { name = "pytest-cov", specifier = ">=4.1.0" },
+    { name = "ruff", specifier = ">=0.3.0" },
+    { name = "tzdata", specifier = ">=2024.1" },
 ]
 
 [[package]]
