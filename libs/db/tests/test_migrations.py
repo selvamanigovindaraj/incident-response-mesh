@@ -79,7 +79,7 @@ def test_alembic_has_single_head() -> None:
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1
-    assert heads[0] == "0001_initial_backbone"
+    assert heads[0] == "0002_langgraph_checkpoints"
 
 
 def test_upgrade_downgrade_upgrade_and_pgvector_query() -> None:
@@ -113,6 +113,23 @@ def test_upgrade_downgrade_upgrade_and_pgvector_query() -> None:
             "ORDER BY schema_name;"
         )
         assert [row[0] for row in cur.fetchall()] == ["audit", "checkpoint", "memory"]
+
+        # Verify all 4 LangGraph checkpoint tables exist in schema checkpoint and not in public
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'checkpoint' ORDER BY table_name;"
+        )
+        assert [row[0] for row in cur.fetchall()] == [
+            "checkpoint_blobs",
+            "checkpoint_migrations",
+            "checkpoint_writes",
+            "checkpoints",
+        ]
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name LIKE 'checkpoint%';"
+        )
+        assert cur.fetchall() == []
 
         # Verify audit.audit_events table exists and accepts inserts
         cur.execute(

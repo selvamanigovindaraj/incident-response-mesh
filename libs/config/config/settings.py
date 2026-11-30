@@ -67,6 +67,11 @@ class IngestorSettings(BaseModel):
     webhook_token: SecretRef | None = None
 
 
+class RuntimeSettings(BaseModel):
+    graphs: dict[str, str] = Field(default_factory=dict)
+    default_recursion_limit: int = Field(default=25, ge=1)
+
+
 class AppSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_nested_delimiter="__",
@@ -83,6 +88,7 @@ class AppSettings(BaseSettings):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     ingestor: IngestorSettings = Field(default_factory=IngestorSettings)
+    runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
 
     def __init__(self, **kwargs: Any) -> None:
         # Resolve the env overlay file fresh on every instantiation (rather than
