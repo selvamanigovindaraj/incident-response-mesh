@@ -4,6 +4,7 @@ set -e
 KEY_NAME="irm-sandbox-key"
 SG_NAME="irm-sandbox-sg"
 INSTANCE_TYPE="${INSTANCE_TYPE:-t3a.xlarge}"
+AWS_BOOTSTRAP_TARGETS="${AWS_BOOTSTRAP_TARGETS:-cluster-up backbone-up ingestor-up worker-up monitoring-up victim-up chaos-up}"
 AMI_ID="${AMI_ID:-$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/hvm/ebs-gp2/ami-id --query 'Parameter.Value' --output text)}"
 KEY_PATH="$HOME/.ssh/$KEY_NAME.pem"
 
@@ -57,6 +58,7 @@ shutdown -P +180
 systemctl start docker
 systemctl enable docker
 usermod -aG docker ubuntu
+sysctl -w fs.inotify.max_user_instances=1024 && sysctl -w fs.inotify.max_user_watches=524288
 curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | bash
 curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 && bash get_helm.sh
 curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
@@ -108,7 +110,7 @@ rsync -avz \
 
 echo "==> 7. Bootstrapping Cluster on AWS (this will take 5-10 minutes)..."
 # We run it in a login shell or with sg docker to ensure group permissions apply without reconnecting
-ssh $SSH_OPTS ubuntu@$PUBLIC_IP "cd incident-response-mesh && sg docker -c 'make cluster-up backbone-up ingestor-up monitoring-up victim-up chaos-up'"
+ssh $SSH_OPTS ubuntu@$PUBLIC_IP "cd incident-response-mesh && sg docker -c 'make $AWS_BOOTSTRAP_TARGETS'"
 
 echo "=========================================================="
 echo "✅ DEPLOYMENT COMPLETE!"

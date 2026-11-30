@@ -78,6 +78,18 @@ jobs:
               - 'libs/config/**'
               - 'pyproject.toml'
               - 'uv.lock'
+            services_worker:
+              - 'services/worker/**'
+              - 'libs/adapters/**'
+              - 'libs/config/**'
+              - 'libs/db/**'
+              - 'libs/domain/**'
+              - 'libs/events/**'
+              - 'libs/ports/**'
+              - 'libs/runtime/**'
+              - 'docker-compose.yml'
+              - 'pyproject.toml'
+              - 'uv.lock'
             security:
               - 'uv.lock'
               - 'infra/**'
@@ -157,7 +169,7 @@ jobs:
         run: uv run mypy . --strict || true # Allow fail while libs/core is intentionally broken
 
       - name: Start stateful dependencies (Compose)
-        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'libs_runtime' || matrix.package == 'services_ingestor'
+        if: matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'libs_runtime' || matrix.package == 'services_ingestor' || matrix.package == 'services_worker'
         run: docker compose up -d --wait
 
       - name: Test
@@ -175,12 +187,12 @@ jobs:
           git diff --exit-code ../../docs/incident-lifecycle.md
 
       - name: Teardown stateful dependencies (Compose)
-        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'libs_runtime' || matrix.package == 'services_ingestor')
+        if: always() && (matrix.package == 'libs_adapters' || matrix.package == 'libs_db' || matrix.package == 'libs_runtime' || matrix.package == 'services_ingestor' || matrix.package == 'services_worker')
         run: docker compose down -v
 
   docker-build:
     needs: detect-changes
-    if: contains(needs.detect-changes.outputs.packages, 'services_hello_world') || contains(needs.detect-changes.outputs.packages, 'services_ingestor')
+    if: contains(needs.detect-changes.outputs.packages, 'services_hello_world') || contains(needs.detect-changes.outputs.packages, 'services_ingestor') || contains(needs.detect-changes.outputs.packages, 'services_worker')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -196,3 +208,8 @@ jobs:
         run: |
           docker build -t ingestor:test -f services/ingestor/Dockerfile .
           trivy image ingestor:test --exit-code 1 --severity HIGH,CRITICAL
+      - name: Build and Scan worker
+        if: contains(needs.detect-changes.outputs.packages, 'services_worker')
+        run: |
+          docker build -t worker:test -f services/worker/Dockerfile .
+          trivy image worker:test --exit-code 1 --severity HIGH,CRITICAL
