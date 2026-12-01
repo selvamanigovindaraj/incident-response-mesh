@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from ports.interfaces import Queue
 from ports.types import Message
@@ -80,6 +80,7 @@ def _serialize_stream_fields(msg: Message) -> dict[str, str]:
     }
 
 
+@runtime_checkable
 class RetryScheduler(Protocol):
     """Delayed retry scheduler backed by a sorted set or in-memory queue."""
 
@@ -191,7 +192,12 @@ class InMemoryRetryScheduler:
         self._entries[(topic, group)] = remaining
 
         if self._queue is not None:
+            dedup_records = getattr(self._queue, "_dedup_records", None)
             for msg in due:
+                # Mirror RedisRetryScheduler's direct XADD by bypassing producer dedup
+                # on promoted retries so default dedup_window_seconds never drops them.
+                if isinstance(dedup_records, dict) and msg.idempotency_key:
+                    dedup_records.pop((topic, msg.idempotency_key), None)
                 await self._queue.publish(topic, msg)
         return len(due)
 

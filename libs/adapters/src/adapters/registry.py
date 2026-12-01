@@ -93,6 +93,7 @@ class AdapterRegistry:
                     visibility_timeout=self._settings.queue.visibility_timeout_seconds,
                     dedup_window=self._settings.queue.dedup_window_seconds,
                     max_retries=self._settings.queue.max_deliveries,
+                    dlq_suffix=self._settings.worker.dlq_suffix,
                 )
             else:
                 if not self._redis_client:
@@ -104,6 +105,7 @@ class AdapterRegistry:
                     dedup_window=self._settings.queue.dedup_window_seconds,
                     visibility_timeout=self._settings.queue.visibility_timeout_seconds,
                     max_deliveries=self._settings.queue.max_deliveries,
+                    dlq_suffix=self._settings.worker.dlq_suffix,
                 )
         return self._queues[key]
 

@@ -6,6 +6,8 @@ from typing import Any
 
 from events import AlertReceived, MeshEvent
 
+from worker.dlq import REPLAY_HEADER_PREFIXES
+
 
 def sanitize_incident_id(incident_id: str) -> str:
     """Sanitize incident_id for LangGraph thread IDs (replace ':' with '-')."""
@@ -78,7 +80,7 @@ class EventRouter:
             replay_provenance = {
                 k: str(v)
                 for k, v in headers.items()
-                if k.startswith(("x-replay-", "x-replayed-"))
+                if k.startswith(REPLAY_HEADER_PREFIXES)
             }
             if replay_provenance:
                 input_state["replay_provenance"] = replay_provenance

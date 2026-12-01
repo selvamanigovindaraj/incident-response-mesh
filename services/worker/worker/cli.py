@@ -12,6 +12,7 @@ from typing import Any
 from redis.asyncio import Redis
 
 from worker.dlq import (
+    DEFAULT_DLQ_SUFFIX,
     DEFAULT_GROUP,
     DEFAULT_TOPIC,
     DLQEntry,
@@ -32,6 +33,13 @@ def resolve_redis_url(explicit: str | None = None) -> str:
         or os.environ.get("REDIS_URL")
         or DEFAULT_REDIS_URL
     )
+
+
+def resolve_dlq_suffix(explicit: str | None = None) -> str:
+    """Resolve DLQ stream suffix from explicit arg, WORKER__DLQ_SUFFIX, or default."""
+    if explicit:
+        return explicit
+    return os.environ.get("WORKER__DLQ_SUFFIX") or DEFAULT_DLQ_SUFFIX
 
 
 def _age_seconds(record: HeartbeatRecord, now: datetime) -> float:
@@ -177,11 +185,12 @@ async def list_dlq_from_redis(
     *,
     topic: str = DEFAULT_TOPIC,
     limit: int = 50,
+    dlq_suffix: str | None = None,
 ) -> list[DLQEntry]:
     """List DLQ entries from Redis for the given source topic."""
     client = Redis.from_url(redis_url)
     try:
-        store = DLQStore(client)
+        store = DLQStore(client, dlq_suffix=resolve_dlq_suffix(dlq_suffix))
         return await store.list_entries(topic, limit=limit)
     finally:
         await client.aclose()
@@ -192,11 +201,12 @@ async def inspect_dlq_from_redis(
     *,
     topic: str = DEFAULT_TOPIC,
     dlq_id: str,
+    dlq_suffix: str | None = None,
 ) -> DLQEntry | None:
     """Inspect a single DLQ entry by stream ID from Redis."""
     client = Redis.from_url(redis_url)
     try:
-        store = DLQStore(client)
+        store = DLQStore(client, dlq_suffix=resolve_dlq_suffix(dlq_suffix))
         return await store.inspect_entry(topic, dlq_id)
     finally:
         await client.aclose()
@@ -210,11 +220,12 @@ async def replay_dlq_from_redis(
     group: str = DEFAULT_GROUP,
     keep: bool = False,
     replayed_by: str | None = None,
+    dlq_suffix: str | None = None,
 ) -> ReplayResult:
     """Replay a DLQ entry back onto its source stream in Redis."""
     client = Redis.from_url(redis_url)
     try:
-        store = DLQStore(client)
+        store = DLQStore(client, dlq_suffix=resolve_dlq_suffix(dlq_suffix))
         return await store.replay_entry(
             topic,
             dlq_id,

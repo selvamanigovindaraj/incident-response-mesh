@@ -1033,3 +1033,141 @@ def test_cli_dlq_ls_inspect_and_replay(
 
     assert cli.main(["dlq", "replay", "missing"]) == 1
     assert "not found" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_in_memory_retry_scheduler_bypasses_default_dedup_window() -> None:
+    """Promoted retries must not be dropped by InMemoryQueue's default 300s dedup window."""
+    from ports_testing.fakes import InMemoryQueue
+
+    queue = InMemoryQueue(dedup_window=300.0)
+    scheduler = InMemoryRetryScheduler(queue=queue)
+    topic = "mesh.alerts.v1"
+    group = "mesh-workers"
+    msg = wrap(_make_alert(event_id="evt-mem-retry"))
+
+    consumer = queue.consume(topic, group)
+    try:
+        await queue.publish(topic, msg)
+        first = await asyncio.wait_for(anext(consumer), timeout=1.0)
+        await queue.ack(first)
+
+        retry_msg = first.model_copy(
+            update={"headers": {**first.headers, "x-retry-attempt": "1"}}
+        )
+        await scheduler.schedule(topic, group, retry_msg, delay_seconds=0.0)
+        promoted = await scheduler.promote_due(topic, group)
+        assert promoted == 1
+
+        second = await asyncio.wait_for(anext(consumer), timeout=1.0)
+        assert second.idempotency_key == msg.idempotency_key
+        assert second.headers["x-retry-attempt"] == "1"
+    finally:
+        await consumer.aclose()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_pre_run_exceptions_use_classify_error_and_poison_callback_wired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-run exceptions classify via classify_error() and poison callback updates metrics."""
+    from runtime.errors import GraphNotFoundError
+
+    from worker.dedup import DedupLedger
+    from worker.dlq import DLQDepthProvider, InMemoryDLQStore
+    from worker.retry import RetryScheduler
+
+    assert isinstance(InMemoryDedupLedger(), DedupLedger)
+    assert isinstance(InMemoryRetryScheduler(), RetryScheduler)
+    assert isinstance(InMemoryDLQStore(), DLQDepthProvider)
+
+    monkeypatch.setenv("WORKER__DLQ_SUFFIX", ".dead")
+    assert cli.resolve_dlq_suffix() == ".dead"
+    assert cli.resolve_dlq_suffix(".custom") == ".custom"
+
+    settings = _memory_settings(
+        worker_id="w-pre-run",
+        heartbeat_interval_seconds=0.2,
+        heartbeat_ttl_seconds=1.0,
+        retry_max_attempts=2,
+        unknown_max_retries=1,
+        retry_base_delay_seconds=0.05,
+        retry_poll_interval_seconds=0.5,
+    )
+    adapter_registry = AdapterRegistry(settings)
+    await adapter_registry.start()
+    queue = adapter_registry.get_queue()
+
+    poison_callbacks: list[Any] = []
+    queue.set_on_poison_routed = poison_callbacks.append  # type: ignore[attr-defined]
+
+    nacked_messages: list[tuple[Message, bool]] = []
+
+    async def _capture_nack(msg: Message, requeue: bool = True) -> None:
+        nacked_messages.append((msg, requeue))
+
+    queue.nack = _capture_nack  # type: ignore[method-assign]
+    retry_scheduler = InMemoryRetryScheduler(queue=queue)
+
+    class _PreRunFailingRunner(_FakeRunner):
+        def __init__(self, exc: Exception) -> None:
+            super().__init__()
+            self._exc = exc
+
+        async def get_state(self, incident_id: str, graph_name: str) -> Any:
+            raise self._exc
+
+    service = WorkerService(
+        settings,
+        adapter_registry=adapter_registry,
+        runner=_PreRunFailingRunner(GraphNotFoundError("unknown graph")),
+        heartbeat_store=InMemoryHeartbeatStore(),
+        retry_scheduler=retry_scheduler,
+        enable_probe_server=False,
+    )
+    await service.start()
+    try:
+        # Poison callback registered during start() increments worker_dlq_routed_total
+        assert len(poison_callbacks) == 1
+        poison_callbacks[0]("poison_max_deliveries")
+        assert (
+            service.metrics.dlq_routed_total.labels(
+                reason="poison_max_deliveries"
+            )._value.get()
+            == 1.0
+        )
+
+        # GraphNotFoundError (TERMINAL) -> immediate DLQ, zero retries
+        term_msg = wrap(_make_alert(event_id="evt-prerun-term"))
+        await service._semaphore.acquire()
+        await service._handle_message(term_msg)
+        assert len(nacked_messages) == 1
+        dlq_msg, requeue_flag = nacked_messages[-1]
+        assert requeue_flag is False
+        assert dlq_msg.headers["dlq_reason"] == "terminal_error"
+        assert dlq_msg.headers["dlq_error_kind"] == "terminal"
+        assert dlq_msg.headers["dlq_error_type"] == "GraphNotFoundError"
+        assert (
+            await retry_scheduler.depth(
+                settings.worker.topic, settings.worker.consumer_group
+            )
+            == 0
+        )
+
+        # TimeoutError (RETRYABLE) -> schedules retryable tier
+        service._runner = _PreRunFailingRunner(TimeoutError("pg pool busy"))
+        retry_msg = wrap(_make_alert(event_id="evt-prerun-retry"))
+        await service._semaphore.acquire()
+        await service._handle_message(retry_msg)
+        assert (
+            service.metrics.retries_total.labels(tier="retryable")._value.get() == 1.0
+        )
+        assert (
+            await retry_scheduler.depth(
+                settings.worker.topic, settings.worker.consumer_group
+            )
+            == 1
+        )
+    finally:
+        await service.stop()
+        await adapter_registry.stop()

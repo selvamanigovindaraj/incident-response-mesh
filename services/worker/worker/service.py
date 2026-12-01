@@ -17,6 +17,7 @@ from events import unwrap
 from ports.interfaces import Queue
 from ports.types import Message
 from runtime import ErrorKind, GraphRegistry, GraphRunner, RunResult, RunStatus
+from runtime.errors import classify_error
 
 from worker.dedup import DedupLedger, InMemoryDedupLedger, RedisDedupLedger
 from worker.dlq import DLQDepthProvider, DLQStore, InMemoryDLQStore
@@ -208,6 +209,9 @@ class WorkerService:
                 await self._runner.start()
 
             self._queue = self._adapter_registry.get_queue()
+            set_on_poison = getattr(self._queue, "set_on_poison_routed", None)
+            if callable(set_on_poison):
+                set_on_poison(self._metrics.record_dlq_routed)
             is_redis = self._settings.queue.backend == "redis"
 
             if self._heartbeat_store is None:
@@ -753,6 +757,8 @@ class WorkerService:
 
         self._metrics.on_run_start()
         group = self._settings.worker.consumer_group
+        incident_id = "unknown"
+        graph_name = "unknown"
         try:
             # 1. Consumer-side dedup ledger check before unwrap / graph execution
             if self._dedup_ledger is not None and await self._dedup_ledger.is_processed(
@@ -801,6 +807,9 @@ class WorkerService:
                 await self._queue.ack(msg)
                 self._metrics.record_message("unrouted")
                 return
+
+            incident_id = routed.incident_id
+            graph_name = routed.graph_name
 
             # 4. Run or resume graph via GraphRunner
             runner = self._require_runner()
@@ -877,12 +886,12 @@ class WorkerService:
             try:
                 await self._handle_failure(
                     msg,
-                    err_kind=ErrorKind.UNKNOWN,
+                    err_kind=classify_error(exc),
                     err_type=type(exc).__name__,
                     err_message=str(exc),
                     node_name=None,
-                    incident_id="unknown",
-                    graph_name="unknown",
+                    incident_id=incident_id,
+                    graph_name=graph_name,
                 )
             except Exception:  # noqa: BLE001
                 await self._safe_shielded_nack(msg, requeue=True)

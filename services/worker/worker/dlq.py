@@ -3,7 +3,7 @@ from __future__ import annotations
 import getpass
 import json
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,7 +19,7 @@ DEFAULT_DLQ_SUFFIX = ".dlq"
 
 DLQ_HEADER_PREFIX = "dlq_"
 RETRY_HEADER_PREFIX = "x-retry-"
-REPLAY_HEADER_PREFIX = "x-replay-"
+REPLAY_HEADER_PREFIXES = ("x-replay-", "x-replayed-")
 _INTERNAL_HEADER_KEYS = frozenset(
     {"_delivery_count", "_receipt_handle", "_group", "_topic"}
 )
@@ -133,6 +133,7 @@ class ReplayResult(BaseModel):
     replay_headers: dict[str, str]
 
 
+@runtime_checkable
 class DLQDepthProvider(Protocol):
     """Minimal DLQ read interface required by WorkerService for depth metrics."""
 

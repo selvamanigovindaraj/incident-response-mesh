@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -14,6 +14,7 @@ def dedup_key(group: str, idempotency_key: str) -> str:
     return f"{DEDUP_KEY_PREFIX}{group}:{idempotency_key}"
 
 
+@runtime_checkable
 class DedupLedger(Protocol):
     """Consumer-side processed-message deduplication ledger."""
 

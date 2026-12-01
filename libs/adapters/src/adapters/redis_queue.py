@@ -1,7 +1,7 @@
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +19,7 @@ class RedisStreamQueue(Queue):
         max_deliveries: int = 3,  # max_retries = 2 means max_deliveries = 3
         dlq_suffix: str = ".dlq",
         autoclaim_count: int = 1,
+        on_poison_routed: Callable[[str], None] | None = None,
     ) -> None:
         self._redis = redis_client
         self._dedup_window = dedup_window
@@ -26,6 +27,11 @@ class RedisStreamQueue(Queue):
         self._max_deliveries = max_deliveries
         self._dlq_suffix = dlq_suffix
         self._autoclaim_count = autoclaim_count
+        self._on_poison_routed = on_poison_routed
+
+    def set_on_poison_routed(self, callback: Callable[[str], None] | None) -> None:
+        """Register a callback invoked with the DLQ reason when a poison message is routed."""
+        self._on_poison_routed = callback
 
     def _serialize_message(self, msg: Message) -> dict[str, str]:
         msg_dict = msg.model_dump()
@@ -194,6 +200,8 @@ class RedisStreamQueue(Queue):
             enriched_fields = dict(fields_decoded)
             enriched_fields["headers"] = json.dumps(decoded_headers)
             await self._route_to_dlq(topic, group, msg_id_str, enriched_fields)
+            if self._on_poison_routed is not None:
+                self._on_poison_routed("poison_max_deliveries")
             return None
 
         # Build Message

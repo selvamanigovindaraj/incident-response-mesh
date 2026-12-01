@@ -250,6 +250,7 @@ async def test_nack_preserves_caller_provided_dlq_metadata_fields(
 async def test_poison_max_deliveries_enriches_dlq_headers(
     redis_client: Redis,
 ) -> None:
+    poison_reasons: list[str] = []
     queue = RedisStreamQueue(
         redis_client=redis_client,
         dedup_window=0.0,
@@ -257,6 +258,7 @@ async def test_poison_max_deliveries_enriches_dlq_headers(
         max_deliveries=2,
         dlq_suffix=".dlq",
     )
+    queue.set_on_poison_routed(poison_reasons.append)
     topic = "poison-topic"
     group = "poison-group"
     msg = Message(
@@ -301,3 +303,4 @@ async def test_poison_max_deliveries_enriches_dlq_headers(
 
     pending_info = await redis_client.xpending(topic, group)
     assert pending_info["pending"] == 0
+    assert poison_reasons == ["poison_max_deliveries"]
