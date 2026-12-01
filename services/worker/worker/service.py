@@ -18,6 +18,8 @@ from ports.interfaces import Queue
 from ports.types import Message
 from runtime import ErrorKind, GraphRegistry, GraphRunner, RunResult, RunStatus
 
+from worker.dedup import DedupLedger, InMemoryDedupLedger, RedisDedupLedger
+from worker.dlq import DLQDepthProvider, DLQStore, InMemoryDLQStore
 from worker.heartbeat import (
     HeartbeatRecord,
     HeartbeatStore,
@@ -26,9 +28,23 @@ from worker.heartbeat import (
 )
 from worker.metrics import WorkerMetrics
 from worker.probe import create_probe_app
+from worker.retry import (
+    InMemoryRetryScheduler,
+    RedisRetryScheduler,
+    RetryScheduler,
+    compute_backoff_seconds,
+)
 from worker.router import EventRouter
 
 logger = logging.getLogger("worker.service")
+
+
+def _parse_retry_attempt(headers: Mapping[str, str]) -> int:
+    raw = headers.get("x-retry-attempt", "0")
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
 
 
 class RunnerProtocol(Protocol):
@@ -69,7 +85,7 @@ class _NoSignalUvicornServer(uvicorn.Server):
 
 
 class WorkerService:
-    """Horizontally scalable LangGraph worker with pull-gated backpressure and heartbeats."""
+    """Horizontally scalable LangGraph worker with dedup, retry tiers, DLQ, and heartbeats."""
 
     def __init__(
         self,
@@ -79,6 +95,9 @@ class WorkerService:
         adapter_registry: AdapterRegistry | None = None,
         runner: RunnerProtocol | None = None,
         heartbeat_store: HeartbeatStore | None = None,
+        dedup_ledger: DedupLedger | None = None,
+        retry_scheduler: RetryScheduler | None = None,
+        dlq_store: DLQDepthProvider | None = None,
         metrics: WorkerMetrics | None = None,
         enable_probe_server: bool = True,
     ) -> None:
@@ -103,6 +122,9 @@ class WorkerService:
         self._owns_runner = runner is None
         self._runner: RunnerProtocol | None = runner
         self._heartbeat_store: HeartbeatStore | None = heartbeat_store
+        self._dedup_ledger: DedupLedger | None = dedup_ledger
+        self._retry_scheduler: RetryScheduler | None = retry_scheduler
+        self._dlq_store: DLQDepthProvider | None = dlq_store
         self._metrics = (
             metrics
             if metrics is not None
@@ -116,6 +138,7 @@ class WorkerService:
         self._stop_event = asyncio.Event()
         self._in_flight: set[asyncio.Task[None]] = set()
         self._heartbeat_task: asyncio.Task[None] | None = None
+        self._retry_promoter_task: asyncio.Task[None] | None = None
         self._probe_server: _NoSignalUvicornServer | None = None
         self._probe_task: asyncio.Task[None] | None = None
 
@@ -185,20 +208,50 @@ class WorkerService:
                 await self._runner.start()
 
             self._queue = self._adapter_registry.get_queue()
+            is_redis = self._settings.queue.backend == "redis"
 
             if self._heartbeat_store is None:
-                if self._settings.queue.backend == "redis":
+                if is_redis:
                     self._heartbeat_store = RedisHeartbeatStore(
                         self._adapter_registry.get_redis_client()
                     )
                 else:
                     self._heartbeat_store = InMemoryHeartbeatStore()
 
-            # Write initial heartbeat immediately before entering the consume loop
+            if self._dedup_ledger is None:
+                if is_redis:
+                    self._dedup_ledger = RedisDedupLedger(
+                        self._adapter_registry.get_redis_client()
+                    )
+                else:
+                    self._dedup_ledger = InMemoryDedupLedger()
+
+            if self._retry_scheduler is None:
+                if is_redis:
+                    self._retry_scheduler = RedisRetryScheduler(
+                        self._adapter_registry.get_redis_client()
+                    )
+                else:
+                    self._retry_scheduler = InMemoryRetryScheduler(queue=self._queue)
+
+            if self._dlq_store is None:
+                if is_redis:
+                    self._dlq_store = DLQStore(
+                        self._adapter_registry.get_redis_client(),
+                        dlq_suffix=self._settings.worker.dlq_suffix,
+                    )
+                else:
+                    self._dlq_store = InMemoryDLQStore(queue=self._queue)
+
+            # Write initial heartbeat and queue depths before entering the consume loop
             await self._publish_heartbeat()
             self._heartbeat_task = asyncio.create_task(
                 self._heartbeat_loop(),
                 name=f"worker-heartbeat-{self._worker_id}",
+            )
+            self._retry_promoter_task = asyncio.create_task(
+                self._retry_promoter_loop(),
+                name=f"worker-retry-promoter-{self._worker_id}",
             )
 
             if self._enable_probe_server:
@@ -246,7 +299,13 @@ class WorkerService:
                     task.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
 
-        # 2. Stop heartbeat loop and delete own heartbeat key cleanly
+        # 2. Stop retry promoter & heartbeat loops and delete own heartbeat key cleanly
+        if self._retry_promoter_task is not None:
+            self._retry_promoter_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._retry_promoter_task
+            self._retry_promoter_task = None
+
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -323,7 +382,20 @@ class WorkerService:
                 self._probe_task = None
                 self._probe_server = None
 
+    async def _refresh_queue_depths(self) -> None:
+        topic = self._settings.worker.topic
+        group = self._settings.worker.consumer_group
+        if self._dlq_store is not None:
+            with suppress(Exception):
+                dlq_len = await self._dlq_store.depth(topic)
+                self._metrics.set_dlq_depth(dlq_len)
+        if self._retry_scheduler is not None:
+            with suppress(Exception):
+                retry_len = await self._retry_scheduler.depth(topic, group)
+                self._metrics.set_retry_queue_depth(retry_len)
+
     async def _publish_heartbeat(self) -> None:
+        await self._refresh_queue_depths()
         if self._heartbeat_store is None:
             return
         record = HeartbeatRecord(
@@ -359,6 +431,36 @@ class WorkerService:
                 break
             except TimeoutError:
                 await self._publish_heartbeat()
+
+    async def _retry_promoter_loop(self) -> None:
+        interval = self._settings.worker.retry_poll_interval_seconds
+        topic = self._settings.worker.topic
+        group = self._settings.worker.consumer_group
+        while not self._stop_event.is_set():
+            try:
+                if self._retry_scheduler is not None:
+                    promoted = await self._retry_scheduler.promote_due(topic, group)
+                    if promoted > 0:
+                        logger.info(
+                            "worker=%s promoted %d due retries to topic=%s",
+                            self._worker_id,
+                            promoted,
+                            topic,
+                        )
+                        await self._refresh_queue_depths()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "worker=%s error promoting due retries",
+                    self._worker_id,
+                    exc_info=True,
+                )
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                break
+            except TimeoutError:
+                continue
 
     async def _consume_loop(self) -> None:
         if self._queue is None:
@@ -480,26 +582,215 @@ class WorkerService:
             raise RuntimeError("WorkerService GraphRunner is not initialized")
         return self._runner
 
+    async def _route_to_dlq(
+        self,
+        msg: Message,
+        *,
+        reason: str,
+        error_kind: str,
+        error_type: str,
+        error_message: str,
+        node_name: str | None,
+    ) -> None:
+        if self._queue is None:
+            return
+        dlq_headers = dict(msg.headers)
+        dlq_headers.update(
+            {
+                "dlq_reason": reason,
+                "dlq_error_kind": error_kind,
+                "dlq_error_type": error_type,
+                "dlq_error_message": error_message,
+                "dlq_node_name": node_name or "",
+                "dlq_worker_id": self._worker_id,
+                "dlq_delivery_count": msg.headers.get("_delivery_count", "1"),
+                "dlq_failed_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                "dlq_source_topic": self._settings.worker.topic,
+                "dlq_source_group": self._settings.worker.consumer_group,
+            }
+        )
+        dlq_msg = msg.model_copy(update={"headers": dlq_headers})
+        await self._queue.nack(dlq_msg, requeue=False)
+        self._metrics.record_dlq_routed(reason)
+        await self._refresh_queue_depths()
+
+    async def _schedule_retry(
+        self,
+        msg: Message,
+        *,
+        attempt: int,
+        tier: str,
+    ) -> None:
+        if self._queue is None:
+            return
+        if self._retry_scheduler is None:
+            await self._queue.nack(msg, requeue=True)
+            return
+
+        delay = compute_backoff_seconds(
+            self._settings.worker.retry_base_delay_seconds,
+            attempt,
+        )
+        retry_headers = dict(msg.headers)
+        retry_headers["x-retry-attempt"] = str(attempt + 1)
+        retry_headers["x-retry-tier"] = tier
+        retry_msg = msg.model_copy(update={"headers": retry_headers})
+
+        await self._retry_scheduler.schedule(
+            self._settings.worker.topic,
+            self._settings.worker.consumer_group,
+            retry_msg,
+            delay_seconds=delay,
+        )
+        await self._queue.ack(msg)
+        self._metrics.record_retry(tier)
+        await self._refresh_queue_depths()
+
+    async def _handle_failure(
+        self,
+        msg: Message,
+        *,
+        err_kind: ErrorKind,
+        err_type: str,
+        err_message: str,
+        node_name: str | None,
+        incident_id: str,
+        graph_name: str,
+    ) -> None:
+        if err_kind == ErrorKind.TERMINAL:
+            logger.error(
+                "worker=%s terminal failure incident_id=%s graph=%s error=%s: %s",
+                self._worker_id,
+                incident_id,
+                graph_name,
+                err_type,
+                err_message,
+            )
+            await self._route_to_dlq(
+                msg,
+                reason="terminal_error",
+                error_kind=ErrorKind.TERMINAL.value,
+                error_type=err_type,
+                error_message=err_message,
+                node_name=node_name,
+            )
+            self._metrics.record_message("terminal_error")
+            return
+
+        attempt = _parse_retry_attempt(msg.headers)
+
+        if err_kind == ErrorKind.RETRYABLE:
+            if attempt < self._settings.worker.retry_max_attempts:
+                logger.warning(
+                    "worker=%s retryable failure incident_id=%s graph=%s attempt=%d/%d error=%s: %s",
+                    self._worker_id,
+                    incident_id,
+                    graph_name,
+                    attempt + 1,
+                    self._settings.worker.retry_max_attempts,
+                    err_type,
+                    err_message,
+                )
+                await self._schedule_retry(msg, attempt=attempt, tier="retryable")
+                self._metrics.record_message("retryable_error")
+            else:
+                logger.error(
+                    "worker=%s retryable retries exhausted incident_id=%s graph=%s error=%s: %s",
+                    self._worker_id,
+                    incident_id,
+                    graph_name,
+                    err_type,
+                    err_message,
+                )
+                await self._route_to_dlq(
+                    msg,
+                    reason="retry_exhausted",
+                    error_kind=ErrorKind.RETRYABLE.value,
+                    error_type=err_type,
+                    error_message=err_message,
+                    node_name=node_name,
+                )
+                self._metrics.record_message("retry_exhausted")
+            return
+
+        # ErrorKind.UNKNOWN
+        if attempt < self._settings.worker.unknown_max_retries:
+            logger.warning(
+                "worker=%s unknown failure incident_id=%s graph=%s attempt=%d/%d error=%s: %s",
+                self._worker_id,
+                incident_id,
+                graph_name,
+                attempt + 1,
+                self._settings.worker.unknown_max_retries,
+                err_type,
+                err_message,
+            )
+            await self._schedule_retry(msg, attempt=attempt, tier="unknown")
+            self._metrics.record_message("unknown_error")
+        else:
+            logger.error(
+                "worker=%s unknown retries exhausted incident_id=%s graph=%s error=%s: %s",
+                self._worker_id,
+                incident_id,
+                graph_name,
+                err_type,
+                err_message,
+            )
+            await self._route_to_dlq(
+                msg,
+                reason="unknown_retry_exhausted",
+                error_kind=ErrorKind.UNKNOWN.value,
+                error_type=err_type,
+                error_message=err_message,
+                node_name=node_name,
+            )
+            self._metrics.record_message("unknown_retry_exhausted")
+
     async def _handle_message(self, msg: Message) -> None:
         if self._queue is None:
             self._semaphore.release()
             raise RuntimeError("WorkerService queue is not initialized")
 
         self._metrics.on_run_start()
+        group = self._settings.worker.consumer_group
         try:
-            try:
-                event = unwrap(msg)
-            except Exception:  # noqa: BLE001
-                logger.warning(
-                    "worker=%s poison message idempotency_key=%s; nacking without requeue",
+            # 1. Consumer-side dedup ledger check before unwrap / graph execution
+            if self._dedup_ledger is not None and await self._dedup_ledger.is_processed(
+                group, msg.idempotency_key
+            ):
+                logger.info(
+                    "worker=%s duplicate delivery skipped idempotency_key=%s",
                     self._worker_id,
                     msg.idempotency_key,
                 )
-                await self._queue.nack(msg, requeue=False)
+                self._metrics.record_dedup_hit()
+                self._metrics.record_message("dedup_skipped")
+                await self._queue.ack(msg)
+                return
+
+            # 2. Unwrap message envelope (poison envelope -> immediate DLQ)
+            try:
+                event = unwrap(msg)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "worker=%s poison message idempotency_key=%s; routing to DLQ: %s",
+                    self._worker_id,
+                    msg.idempotency_key,
+                    exc,
+                )
+                await self._route_to_dlq(
+                    msg,
+                    reason="invalid_message",
+                    error_kind=ErrorKind.TERMINAL.value,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                    node_name=None,
+                )
                 self._metrics.record_message("invalid_message")
                 return
 
-            routed = self._router.route(event)
+            # 3. Route event (forwarding any x-replay-* provenance headers)
+            routed = self._router.route(event, headers=msg.headers)
             if routed is None:
                 logger.info(
                     "worker=%s unrouted event_type=%s incident_id=%s; acking",
@@ -511,6 +802,7 @@ class WorkerService:
                 self._metrics.record_message("unrouted")
                 return
 
+            # 4. Run or resume graph via GraphRunner
             runner = self._require_runner()
             state = await runner.get_state(routed.incident_id, routed.graph_name)
             has_pending_next = state is not None and bool(getattr(state, "next", ()))
@@ -531,39 +823,42 @@ class WorkerService:
                     routed.input_state,
                 )
 
+            # 5. Record dedup ledger BEFORE ack on completion/interrupt; route failures by tier
+            effective_ttl = self._settings.worker.effective_dedup_ledger_ttl_seconds(
+                self._settings.queue
+            )
             if result.status == RunStatus.COMPLETED:
+                if self._dedup_ledger is not None:
+                    await self._dedup_ledger.mark_processed(
+                        group,
+                        msg.idempotency_key,
+                        ttl_seconds=effective_ttl,
+                    )
                 await self._queue.ack(msg)
                 outcome = "resumed_completed" if has_pending_next else "completed"
                 self._metrics.record_message(outcome)
             elif result.status == RunStatus.INTERRUPTED:
+                if self._dedup_ledger is not None:
+                    await self._dedup_ledger.mark_processed(
+                        group,
+                        msg.idempotency_key,
+                        ttl_seconds=effective_ttl,
+                    )
                 await self._queue.ack(msg)
                 self._metrics.record_message("interrupted")
             else:
-                err_kind = (
-                    result.error.kind
-                    if result.error is not None
-                    else ErrorKind.RETRYABLE
+                err = result.error
+                await self._handle_failure(
+                    msg,
+                    err_kind=err.kind if err is not None else ErrorKind.UNKNOWN,
+                    err_type=err.error_type if err is not None else "UnknownRunError",
+                    err_message=(
+                        err.message if err is not None else "Graph execution failed"
+                    ),
+                    node_name=err.node_name if err is not None else None,
+                    incident_id=routed.incident_id,
+                    graph_name=routed.graph_name,
                 )
-                if err_kind == ErrorKind.TERMINAL:
-                    logger.error(
-                        "worker=%s terminal failure incident_id=%s graph=%s error=%s",
-                        self._worker_id,
-                        routed.incident_id,
-                        routed.graph_name,
-                        result.error,
-                    )
-                    await self._queue.nack(msg, requeue=False)
-                    self._metrics.record_message("terminal_error")
-                else:
-                    logger.warning(
-                        "worker=%s retryable failure incident_id=%s graph=%s error=%s",
-                        self._worker_id,
-                        routed.incident_id,
-                        routed.graph_name,
-                        result.error,
-                    )
-                    await self._queue.nack(msg, requeue=True)
-                    self._metrics.record_message("retryable_error")
         except asyncio.CancelledError:
             logger.warning(
                 "worker=%s run cancelled during shutdown; nacking requeue=True idempotency_key=%s",
@@ -573,14 +868,25 @@ class WorkerService:
             await self._safe_shielded_nack(msg, requeue=True)
             self._metrics.record_message("shutdown_nacked")
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "worker=%s unexpected error handling message idempotency_key=%s",
                 self._worker_id,
                 msg.idempotency_key,
             )
-            await self._safe_shielded_nack(msg, requeue=True)
-            self._metrics.record_message("unexpected_error")
+            try:
+                await self._handle_failure(
+                    msg,
+                    err_kind=ErrorKind.UNKNOWN,
+                    err_type=type(exc).__name__,
+                    err_message=str(exc),
+                    node_name=None,
+                    incident_id="unknown",
+                    graph_name="unknown",
+                )
+            except Exception:  # noqa: BLE001
+                await self._safe_shielded_nack(msg, requeue=True)
+                self._metrics.record_message("unexpected_error")
         finally:
             # Decrement active_runs BEFORE releasing the semaphore permit so the
             # observed gauge can never momentarily exceed max_concurrency.

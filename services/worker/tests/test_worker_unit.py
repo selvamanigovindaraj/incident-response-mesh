@@ -25,9 +25,16 @@ from ports.types import Message
 from runtime import ErrorKind, RunError, RunResult, RunStatus, make_thread_id
 
 from worker import cli
+from worker.dedup import InMemoryDedupLedger, dedup_key
+from worker.dlq import DLQEntry, ReplayResult, dlq_stream_name
 from worker.heartbeat import HeartbeatRecord, InMemoryHeartbeatStore, heartbeat_key
 from worker.metrics import WorkerMetrics
 from worker.probe import create_probe_app
+from worker.retry import (
+    InMemoryRetryScheduler,
+    compute_backoff_seconds,
+    retry_zset_key,
+)
 from worker.router import EventRouter, sanitize_incident_id
 from worker.service import WorkerService
 
@@ -258,7 +265,7 @@ def test_worker_service_uses_redis_only_adapter_registry() -> None:
         ("resumed", 1, None, "resumed_completed"),
         ("interrupted", 1, None, "interrupted"),
         ("terminal", 0, False, "terminal_error"),
-        ("retryable", 0, True, "retryable_error"),
+        ("retryable", 1, None, "retryable_error"),
         ("poison", 0, False, "invalid_message"),
         ("unrouted", 1, None, "unrouted"),
     ],
@@ -573,3 +580,456 @@ def test_cli_workers_ls_table_json_and_error(
     rc = cli.main(["workers", "ls"])
     assert rc == 1
     assert "Error querying Redis" in capsys.readouterr().err
+
+
+def test_router_populates_replay_provenance_headers() -> None:
+    router = EventRouter({"AlertReceived": "toy"})
+    alert = _make_alert(incident_id="unassigned:fp-replay")
+
+    no_replay = router.route(alert, headers={"x-other": "val"})
+    assert no_replay is not None
+    assert "replay_provenance" not in no_replay.input_state
+
+    with_replay = router.route(
+        alert,
+        headers={
+            "x-replay-of-dlq-id": "1700000000000-0",
+            "x-replay-count": "2",
+            "x-replay-lineage": "1699999999999-0,1700000000000-0",
+            "x-replayed-at": "2026-12-01T12:00:00Z",
+            "x-replayed-by": "oncall-alice",
+            "x-unrelated": "ignore",
+        },
+    )
+    assert with_replay is not None
+    assert with_replay.input_state["replay_provenance"] == {
+        "x-replay-of-dlq-id": "1700000000000-0",
+        "x-replay-count": "2",
+        "x-replay-lineage": "1699999999999-0,1700000000000-0",
+        "x-replayed-at": "2026-12-01T12:00:00Z",
+        "x-replayed-by": "oncall-alice",
+    }
+
+
+def test_worker_metrics_hardening_counters_and_gauges() -> None:
+    metrics = WorkerMetrics(max_concurrency=3)
+    metrics.record_dedup_hit()
+    metrics.record_dedup_hit()
+    metrics.record_retry("retryable")
+    metrics.record_retry("unknown")
+    metrics.record_dlq_routed("terminal_error")
+    metrics.set_dlq_depth(4)
+    metrics.set_retry_queue_depth(2)
+
+    body, _ct = metrics.render()
+    text = body.decode("utf-8")
+    assert "worker_dedup_hits_total 2.0" in text
+    assert 'worker_retries_total{tier="retryable"} 1.0' in text
+    assert 'worker_retries_total{tier="unknown"} 1.0' in text
+    assert 'worker_dlq_routed_total{reason="terminal_error"} 1.0' in text
+    assert "worker_dlq_depth 4.0" in text
+    assert "worker_retry_queue_depth 2.0" in text
+
+
+@pytest.mark.asyncio
+async def test_in_memory_dedup_ledger_ttl_and_delete() -> None:
+    assert dedup_key("mesh-workers", "k1") == "mesh:workers:dedup:mesh-workers:k1"
+    ledger = InMemoryDedupLedger()
+    assert not await ledger.is_processed("mesh-workers", "k1")
+
+    await ledger.mark_processed("mesh-workers", "k1", ttl_seconds=0.05)
+    assert await ledger.is_processed("mesh-workers", "k1")
+
+    await asyncio.sleep(0.07)
+    assert not await ledger.is_processed("mesh-workers", "k1")
+
+    await ledger.mark_processed("mesh-workers", "k2", ttl_seconds=5.0)
+    await ledger.delete("mesh-workers", "k2")
+    assert not await ledger.is_processed("mesh-workers", "k2")
+
+
+@pytest.mark.asyncio
+async def test_retry_backoff_and_in_memory_retry_scheduler() -> None:
+    assert retry_zset_key("mesh.alerts.v1", "mesh-workers") == (
+        "retry:mesh.alerts.v1:mesh-workers"
+    )
+    assert compute_backoff_seconds(2.0, 0) == 2.0
+    assert compute_backoff_seconds(2.0, 1) == 4.0
+    assert compute_backoff_seconds(2.0, 2) == 8.0
+
+    with pytest.raises(ValueError, match="base_delay"):
+        compute_backoff_seconds(0.0, 0)
+    with pytest.raises(ValueError, match="attempt"):
+        compute_backoff_seconds(1.0, -1)
+
+    settings = _memory_settings()
+    adapter_registry = AdapterRegistry(settings)
+    await adapter_registry.start()
+    try:
+        queue = adapter_registry.get_queue()
+        scheduler = InMemoryRetryScheduler(queue=queue)
+        msg = wrap(_make_alert())
+        msg.headers["_redis_msg_id"] = "1-0"
+        msg.headers["_delivery_count"] = "2"
+        msg.headers["x-retry-attempt"] = "1"
+        msg.headers["x-retry-tier"] = "retryable"
+
+        await scheduler.schedule("t", "g", msg, delay_seconds=0.05)
+        assert await scheduler.depth("t", "g") == 1
+        assert await scheduler.promote_due("t", "g") == 0
+
+        scheduled = scheduler.scheduled_messages("t", "g")
+        assert len(scheduled) == 1
+        assert "_redis_msg_id" not in scheduled[0].headers
+        assert "_delivery_count" not in scheduled[0].headers
+        assert scheduled[0].headers["x-retry-attempt"] == "1"
+
+        await asyncio.sleep(0.07)
+        assert await scheduler.promote_due("t", "g") == 1
+        assert await scheduler.depth("t", "g") == 0
+    finally:
+        await adapter_registry.stop()
+
+
+@pytest.mark.asyncio
+async def test_dedup_mark_before_ack_and_duplicate_skip() -> None:
+    settings = _memory_settings(
+        worker_id="w-dedup",
+        heartbeat_interval_seconds=0.2,
+        heartbeat_ttl_seconds=1.0,
+    )
+    adapter_registry = AdapterRegistry(settings)
+    await adapter_registry.start()
+    queue = adapter_registry.get_queue()
+
+    call_order: list[str] = []
+    inner_ledger = InMemoryDedupLedger()
+
+    class _RecordingLedger:
+        async def is_processed(self, group: str, idempotency_key: str) -> bool:
+            return await inner_ledger.is_processed(group, idempotency_key)
+
+        async def mark_processed(
+            self, group: str, idempotency_key: str, *, ttl_seconds: float
+        ) -> None:
+            call_order.append("mark_processed")
+            await inner_ledger.mark_processed(
+                group, idempotency_key, ttl_seconds=ttl_seconds
+            )
+
+        async def delete(self, group: str, idempotency_key: str) -> None:
+            await inner_ledger.delete(group, idempotency_key)
+
+    orig_ack = queue.ack
+
+    async def _recording_ack(msg: Message) -> None:
+        call_order.append("ack")
+        await orig_ack(msg)
+
+    queue.ack = _recording_ack  # type: ignore[method-assign]
+
+    runner = _FakeRunner()
+    service = WorkerService(
+        settings,
+        adapter_registry=adapter_registry,
+        runner=runner,
+        heartbeat_store=InMemoryHeartbeatStore(),
+        dedup_ledger=_RecordingLedger(),
+        enable_probe_server=False,
+    )
+    msg = wrap(_make_alert(event_id="evt-dup-1"))
+
+    await service.start()
+    try:
+        # First delivery executes graph, marks processed BEFORE ack
+        await service._semaphore.acquire()
+        await service._handle_message(msg)
+        assert call_order == ["mark_processed", "ack"]
+        assert len(runner.run_calls) == 1
+
+        # Second & third deliveries skip runner, increment dedup_hits_total, ack immediately
+        for _ in range(2):
+            await service._semaphore.acquire()
+            await service._handle_message(msg)
+
+        assert len(runner.run_calls) == 1
+        assert service.metrics.dedup_hits_total._value.get() == 2.0
+        assert (
+            service.metrics.messages_total.labels(outcome="dedup_skipped")._value.get()
+            == 2.0
+        )
+    finally:
+        await service.stop()
+        await adapter_registry.stop()
+
+
+@pytest.mark.asyncio
+async def test_three_tier_error_policy_headers_and_exhaustion() -> None:
+    settings = _memory_settings(
+        worker_id="w-tiers",
+        heartbeat_interval_seconds=0.2,
+        heartbeat_ttl_seconds=1.0,
+        retry_max_attempts=2,
+        unknown_max_retries=1,
+        retry_base_delay_seconds=0.05,
+        retry_poll_interval_seconds=0.5,
+    )
+    adapter_registry = AdapterRegistry(settings)
+    await adapter_registry.start()
+    queue = adapter_registry.get_queue()
+    nacked_messages: list[tuple[Message, bool]] = []
+
+    async def _capture_nack(msg: Message, requeue: bool = True) -> None:
+        nacked_messages.append((msg, requeue))
+
+    queue.nack = _capture_nack  # type: ignore[method-assign]
+    retry_scheduler = InMemoryRetryScheduler(queue=queue)
+
+    # 1. TERMINAL -> immediate DLQ with full error context
+    terminal_runner = _FakeRunner(
+        result=RunResult(
+            status=RunStatus.FAILED,
+            thread_id="incident:unassigned-fp-abc123:toy",
+            incident_id="unassigned-fp-abc123",
+            graph_name="toy",
+            total_duration_ms=1.0,
+            error=RunError(
+                kind=ErrorKind.TERMINAL,
+                error_type="TerminalRuntimeError",
+                message="schema mismatch",
+                node_name="analyze",
+            ),
+        )
+    )
+    service = WorkerService(
+        settings,
+        adapter_registry=adapter_registry,
+        runner=terminal_runner,
+        heartbeat_store=InMemoryHeartbeatStore(),
+        retry_scheduler=retry_scheduler,
+        enable_probe_server=False,
+    )
+    await service.start()
+    try:
+        term_msg = wrap(_make_alert(event_id="evt-term"))
+        term_msg.headers["_delivery_count"] = "1"
+        await service._semaphore.acquire()
+        await service._handle_message(term_msg)
+        assert len(nacked_messages) == 1
+        dlq_msg, requeue_flag = nacked_messages[-1]
+        assert requeue_flag is False
+        assert dlq_msg.headers["dlq_reason"] == "terminal_error"
+        assert dlq_msg.headers["dlq_error_kind"] == "terminal"
+        assert dlq_msg.headers["dlq_error_type"] == "TerminalRuntimeError"
+        assert dlq_msg.headers["dlq_error_message"] == "schema mismatch"
+        assert dlq_msg.headers["dlq_node_name"] == "analyze"
+        assert dlq_msg.headers["dlq_worker_id"] == "w-tiers"
+        assert dlq_msg.headers["dlq_delivery_count"] == "1"
+        assert "dlq_failed_at" in dlq_msg.headers
+        assert (
+            service.metrics.dlq_routed_total.labels(
+                reason="terminal_error"
+            )._value.get()
+            == 1.0
+        )
+
+        # 2. RETRYABLE -> attempt 0 schedules attempt=1; attempt 2 (exhausted) -> DLQ
+        service._runner = _FakeRunner(
+            result=RunResult(
+                status=RunStatus.FAILED,
+                thread_id="incident:unassigned-fp-abc123:toy",
+                incident_id="unassigned-fp-abc123",
+                graph_name="toy",
+                total_duration_ms=1.0,
+                error=RunError(
+                    kind=ErrorKind.RETRYABLE,
+                    error_type="TimeoutError",
+                    message="upstream timeout",
+                    node_name="gather",
+                ),
+            )
+        )
+        ret_msg = wrap(_make_alert(event_id="evt-retry"))
+        await service._semaphore.acquire()
+        await service._handle_message(ret_msg)
+        assert (
+            service.metrics.retries_total.labels(tier="retryable")._value.get() == 1.0
+        )
+        scheduled = retry_scheduler.scheduled_messages(
+            settings.worker.topic, settings.worker.consumer_group
+        )
+        assert any(
+            m.headers.get("x-retry-attempt") == "1"
+            and m.headers.get("x-retry-tier") == "retryable"
+            for m in scheduled
+        )
+
+        exhausted_ret = wrap(_make_alert(event_id="evt-retry-done"))
+        exhausted_ret.headers["x-retry-attempt"] = "2"
+        await service._semaphore.acquire()
+        await service._handle_message(exhausted_ret)
+        assert nacked_messages[-1][1] is False
+        assert nacked_messages[-1][0].headers["dlq_reason"] == "retry_exhausted"
+
+        # 3. UNKNOWN -> attempt 0 schedules 1 retry; attempt 1 -> DLQ
+        service._runner = _FakeRunner(
+            result=RunResult(
+                status=RunStatus.FAILED,
+                thread_id="incident:unassigned-fp-abc123:toy",
+                incident_id="unassigned-fp-abc123",
+                graph_name="toy",
+                total_duration_ms=1.0,
+                error=RunError(
+                    kind=ErrorKind.UNKNOWN,
+                    error_type="RuntimeError",
+                    message="mystery boom",
+                    node_name="summarize",
+                ),
+            )
+        )
+        unk_msg = wrap(_make_alert(event_id="evt-unk"))
+        await service._semaphore.acquire()
+        await service._handle_message(unk_msg)
+        assert service.metrics.retries_total.labels(tier="unknown")._value.get() == 1.0
+
+        unk_exhausted = wrap(_make_alert(event_id="evt-unk-2"))
+        unk_exhausted.headers["x-retry-attempt"] = "1"
+        await service._semaphore.acquire()
+        await service._handle_message(unk_exhausted)
+        assert nacked_messages[-1][1] is False
+        assert nacked_messages[-1][0].headers["dlq_reason"] == "unknown_retry_exhausted"
+    finally:
+        await service.stop()
+        await adapter_registry.stop()
+
+
+def test_cli_dlq_ls_inspect_and_replay(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert dlq_stream_name("mesh.alerts.v1") == "mesh.alerts.v1.dlq"
+    entry = DLQEntry(
+        dlq_id="1700000000001-0",
+        topic="mesh.alerts.v1",
+        dlq_stream="mesh.alerts.v1.dlq",
+        idempotency_key="idem-dlq-1",
+        payload={"event_type": "AlertReceived", "incident_id": "inc-1"},
+        headers={
+            "dlq_reason": "terminal_error",
+            "dlq_error_kind": "terminal",
+            "dlq_error_type": "TerminalRuntimeError",
+            "dlq_error_message": "bad payload",
+            "dlq_delivery_count": "1",
+            "dlq_failed_at": "2026-12-01T12:00:00Z",
+            "x-replay-count": "1",
+            "x-replay-lineage": "1700000000000-0",
+        },
+    )
+    assert entry.event_type == "AlertReceived"
+    assert entry.reason == "terminal_error"
+    assert entry.replay_count == 1
+    assert entry.replay_lineage == "1700000000000-0"
+
+    assert cli.format_dlq_table([]) == "No DLQ entries found."
+    table = cli.format_dlq_table([entry])
+    assert "DLQ_ID" in table
+    assert "1700000000001-0" in table
+    assert "terminal_error" in table
+
+    async def _fake_ls(_url: str, *, topic: str, limit: int) -> list[DLQEntry]:
+        assert topic == "mesh.alerts.v1"
+        assert limit == 25
+        return [entry]
+
+    monkeypatch.setattr(cli, "list_dlq_from_redis", _fake_ls)
+    assert cli.main(["dlq", "ls", "--topic", "mesh.alerts.v1", "--limit", "25"]) == 0
+    assert "1700000000001-0" in capsys.readouterr().out
+
+    assert (
+        cli.main(["dlq", "ls", "--topic", "mesh.alerts.v1", "--limit", "25", "--json"])
+        == 0
+    )
+    ls_json = json.loads(capsys.readouterr().out)
+    assert len(ls_json) == 1
+    assert ls_json[0]["dlq_id"] == "1700000000001-0"
+
+    async def _fake_inspect(_url: str, *, topic: str, dlq_id: str) -> DLQEntry | None:
+        return entry if dlq_id == "1700000000001-0" else None
+
+    monkeypatch.setattr(cli, "inspect_dlq_from_redis", _fake_inspect)
+    assert cli.main(["dlq", "inspect", "1700000000001-0"]) == 0
+    inspected = json.loads(capsys.readouterr().out)
+    assert inspected["headers"]["dlq_error_type"] == "TerminalRuntimeError"
+
+    assert cli.main(["dlq", "inspect", "missing-id"]) == 1
+    assert "not found" in capsys.readouterr().err
+
+    replay_res = ReplayResult(
+        dlq_id="1700000000001-0",
+        new_stream_id="1700000000009-0",
+        source_topic="mesh.alerts.v1",
+        group="mesh-workers",
+        idempotency_key="idem-dlq-1",
+        deleted_from_dlq=True,
+        replay_headers={
+            "x-replay-of-dlq-id": "1700000000001-0",
+            "x-replayed-at": "2026-12-01T12:05:00Z",
+            "x-replayed-by": "oncall-alice",
+            "x-replay-count": "2",
+            "x-replay-lineage": "1700000000000-0,1700000000001-0",
+        },
+    )
+
+    async def _fake_replay(
+        _url: str,
+        *,
+        topic: str,
+        dlq_id: str,
+        group: str,
+        keep: bool,
+        replayed_by: str | None,
+    ) -> ReplayResult:
+        if dlq_id == "missing":
+            raise KeyError("DLQ entry 'missing' not found")
+        assert topic == "mesh.alerts.v1"
+        assert group == "mesh-workers"
+        assert replayed_by == "oncall-alice"
+        return replay_res.model_copy(update={"deleted_from_dlq": not keep})
+
+    monkeypatch.setattr(cli, "replay_dlq_from_redis", _fake_replay)
+    assert (
+        cli.main(
+            [
+                "dlq",
+                "replay",
+                "1700000000001-0",
+                "--replayed-by",
+                "oncall-alice",
+            ]
+        )
+        == 0
+    )
+    assert "removed from DLQ" in capsys.readouterr().out
+
+    assert (
+        cli.main(
+            [
+                "dlq",
+                "replay",
+                "1700000000001-0",
+                "--keep",
+                "--replayed-by",
+                "oncall-alice",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    rep_json = json.loads(capsys.readouterr().out)
+    assert rep_json["deleted_from_dlq"] is False
+    assert rep_json["replay_headers"]["x-replay-lineage"] == (
+        "1700000000000-0,1700000000001-0"
+    )
+
+    assert cli.main(["dlq", "replay", "missing"]) == 1
+    assert "not found" in capsys.readouterr().err

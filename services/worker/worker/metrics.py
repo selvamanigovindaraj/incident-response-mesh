@@ -44,6 +44,35 @@ class WorkerMetrics:
             labelnames=("outcome",),
             registry=self.registry,
         )
+        self.dedup_hits_total = Counter(
+            "worker_dedup_hits_total",
+            "Total duplicate messages skipped via consumer dedup ledger",
+            registry=self.registry,
+        )
+        self.retries_total = Counter(
+            "worker_retries_total",
+            "Total messages scheduled for delayed retry by error tier",
+            labelnames=("tier",),
+            registry=self.registry,
+        )
+        self.dlq_routed_total = Counter(
+            "worker_dlq_routed_total",
+            "Total messages routed to the dead-letter queue by reason",
+            labelnames=("reason",),
+            registry=self.registry,
+        )
+        self.dlq_depth = Gauge(
+            "worker_dlq_depth",
+            "Current number of entries in the dead-letter stream",
+            registry=self.registry,
+        )
+        self.dlq_depth.set(0)
+        self.retry_queue_depth = Gauge(
+            "worker_retry_queue_depth",
+            "Current number of entries waiting in the retry sorted set",
+            registry=self.registry,
+        )
+        self.retry_queue_depth.set(0)
         self._active_count: int = 0
         self._peak_active_runs: int = 0
 
@@ -71,6 +100,21 @@ class WorkerMetrics:
 
     def record_heartbeat(self, outcome: str) -> None:
         self.heartbeats_total.labels(outcome=outcome).inc()
+
+    def record_dedup_hit(self) -> None:
+        self.dedup_hits_total.inc()
+
+    def record_retry(self, tier: str) -> None:
+        self.retries_total.labels(tier=tier).inc()
+
+    def record_dlq_routed(self, reason: str) -> None:
+        self.dlq_routed_total.labels(reason=reason).inc()
+
+    def set_dlq_depth(self, depth: int) -> None:
+        self.dlq_depth.set(max(0, depth))
+
+    def set_retry_queue_depth(self, depth: int) -> None:
+        self.retry_queue_depth.set(max(0, depth))
 
     def render(self) -> tuple[bytes, str]:
         return generate_latest(self.registry), CONTENT_TYPE_LATEST
