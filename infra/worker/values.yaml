@@ -20,6 +20,9 @@ config:
   heartbeatIntervalSeconds: "5"
   heartbeatTtlSeconds: "15"
   shutdownGraceSeconds: "20"
+  retryMaxAttempts: "3"
+  unknownMaxRetries: "1"
+  retryBaseDelaySeconds: "2"
   runtimeGraphs: '{"toy":"runtime.examples.toy_graph:build_toy_graph"}'
   eventRoutes: '{"AlertReceived":"toy"}'
   logLevel: INFO
