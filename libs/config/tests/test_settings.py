@@ -321,6 +321,14 @@ def test_worker_heartbeat_ttl_must_exceed_interval(
         ("WORKER__SHUTDOWN_GRACE_SECONDS", "-1"),
         ("WORKER__PROBE_PORT", "0"),
         ("WORKER__PROBE_PORT", "65536"),
+        ("WORKER__RETRY_MAX_ATTEMPTS", "-1"),
+        ("WORKER__UNKNOWN_MAX_RETRIES", "-1"),
+        ("WORKER__RETRY_BASE_DELAY_SECONDS", "0"),
+        ("WORKER__RETRY_BASE_DELAY_SECONDS", "-1.0"),
+        ("WORKER__RETRY_POLL_INTERVAL_SECONDS", "0"),
+        ("WORKER__RETRY_POLL_INTERVAL_SECONDS", "-0.1"),
+        ("WORKER__DEDUP_LEDGER_TTL_SECONDS", "0"),
+        ("WORKER__DEDUP_LEDGER_TTL_SECONDS", "-10.0"),
     ],
 )
 def test_worker_settings_field_bounds(
@@ -332,3 +340,88 @@ def test_worker_settings_field_bounds(
     monkeypatch.setenv(env_key, env_val)
     with pytest.raises(ValidationError):
         AppSettings(service_name="worker")
+
+
+def test_worker_hardening_settings_defaults_and_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    for var in (
+        "QUEUE__MAX_DELIVERIES",
+        "QUEUE__VISIBILITY_TIMEOUT_SECONDS",
+        "WORKER__RETRY_MAX_ATTEMPTS",
+        "WORKER__UNKNOWN_MAX_RETRIES",
+        "WORKER__RETRY_BASE_DELAY_SECONDS",
+        "WORKER__RETRY_POLL_INTERVAL_SECONDS",
+        "WORKER__DEDUP_LEDGER_TTL_SECONDS",
+        "WORKER__DLQ_SUFFIX",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    settings = AppSettings(service_name="worker")
+    assert settings.worker.retry_max_attempts == 3
+    assert settings.worker.unknown_max_retries == 1
+    assert settings.worker.retry_base_delay_seconds == 2.0
+    assert settings.worker.retry_poll_interval_seconds == 0.2
+    assert settings.worker.dedup_ledger_ttl_seconds is None
+    assert settings.worker.dlq_suffix == ".dlq"
+
+    # W_max = (3 * 30.0) + (2.0 * 1 + 2.0 * 2 + 2.0 * 4) = 90.0 + 14.0 = 104.0
+    assert settings.worker.compute_max_redelivery_window_seconds(
+        settings.queue
+    ) == pytest.approx(104.0)
+    assert settings.worker.effective_dedup_ledger_ttl_seconds(
+        settings.queue
+    ) == pytest.approx(208.0)
+
+    monkeypatch.setenv("WORKER__RETRY_MAX_ATTEMPTS", "0")
+    monkeypatch.setenv("WORKER__UNKNOWN_MAX_RETRIES", "0")
+    monkeypatch.setenv("WORKER__RETRY_BASE_DELAY_SECONDS", "1.5")
+    monkeypatch.setenv("WORKER__RETRY_POLL_INTERVAL_SECONDS", "0.05")
+    monkeypatch.setenv("WORKER__DLQ_SUFFIX", ".dead")
+    zero_retry = AppSettings(service_name="worker")
+    assert zero_retry.worker.retry_max_attempts == 0
+    assert zero_retry.worker.unknown_max_retries == 0
+    assert zero_retry.worker.retry_base_delay_seconds == 1.5
+    assert zero_retry.worker.retry_poll_interval_seconds == 0.05
+    assert zero_retry.worker.dlq_suffix == ".dead"
+    assert zero_retry.worker.compute_max_redelivery_window_seconds(
+        zero_retry.queue
+    ) == pytest.approx(90.0)
+    assert zero_retry.worker.effective_dedup_ledger_ttl_seconds(
+        zero_retry.queue
+    ) == pytest.approx(180.0)
+
+
+@pytest.mark.parametrize("ttl", ["104.0", "103.99", "50.0"])
+def test_dedup_ledger_ttl_rejects_at_or_below_max_redelivery_window(
+    monkeypatch: pytest.MonkeyPatch,
+    ttl: str,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("WORKER__DEDUP_LEDGER_TTL_SECONDS", ttl)
+    with pytest.raises(ValidationError) as exc_info:
+        AppSettings(service_name="worker")
+    err_msg = str(exc_info.value)
+    assert "worker.dedup_ledger_ttl_seconds" in err_msg
+    assert "max_redelivery_window_seconds" in err_msg
+
+
+def test_dedup_ledger_ttl_accepts_strictly_above_max_redelivery_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("QUEUE__MAX_DELIVERIES", "2")
+    monkeypatch.setenv("QUEUE__VISIBILITY_TIMEOUT_SECONDS", "10.0")
+    monkeypatch.setenv("WORKER__RETRY_MAX_ATTEMPTS", "2")
+    monkeypatch.setenv("WORKER__RETRY_BASE_DELAY_SECONDS", "1.0")
+    # W_max = (2 * 10.0) + (1.0 + 2.0) = 23.0
+    monkeypatch.setenv("WORKER__DEDUP_LEDGER_TTL_SECONDS", "23.01")
+
+    settings = AppSettings(service_name="worker")
+    assert settings.worker.compute_max_redelivery_window_seconds(
+        settings.queue
+    ) == pytest.approx(23.0)
+    assert settings.worker.effective_dedup_ledger_ttl_seconds(
+        settings.queue
+    ) == pytest.approx(23.01)

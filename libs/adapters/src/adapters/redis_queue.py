@@ -2,6 +2,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 from ports.interfaces import Queue
@@ -29,7 +30,9 @@ class RedisStreamQueue(Queue):
     def _serialize_message(self, msg: Message) -> dict[str, str]:
         msg_dict = msg.model_dump()
         headers = {
-            k: v for k, v in msg_dict["headers"].items() if not k.startswith("_redis_")
+            k: v
+            for k, v in msg_dict["headers"].items()
+            if not k.startswith("_redis_") and k != "_delivery_count"
         }
         return {
             "payload": json.dumps(msg_dict["payload"]),
@@ -166,7 +169,31 @@ class RedisStreamQueue(Queue):
         }
 
         if count > self._max_deliveries:
-            await self._route_to_dlq(topic, group, msg_id_str, fields)
+            raw_headers = fields_decoded.get("headers", "{}")
+            try:
+                parsed_headers = json.loads(raw_headers)
+                decoded_headers: dict[str, Any] = (
+                    dict(parsed_headers) if isinstance(parsed_headers, dict) else {}
+                )
+            except (TypeError, json.JSONDecodeError):
+                decoded_headers = {}
+
+            decoded_headers.update(
+                {
+                    "dlq_reason": "poison_max_deliveries",
+                    "dlq_error_kind": "poison",
+                    "dlq_delivery_count": str(count),
+                    "dlq_source_topic": topic,
+                    "dlq_source_group": group,
+                    "dlq_failed_at": datetime.now(UTC)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                    "dlq_worker_id": "redis-queue-poison-guard",
+                }
+            )
+            enriched_fields = dict(fields_decoded)
+            enriched_fields["headers"] = json.dumps(decoded_headers)
+            await self._route_to_dlq(topic, group, msg_id_str, enriched_fields)
             return None
 
         # Build Message
@@ -180,6 +207,7 @@ class RedisStreamQueue(Queue):
         msg.headers["_redis_msg_id"] = msg_id_str
         msg.headers["_redis_topic"] = topic
         msg.headers["_redis_group"] = group
+        msg.headers["_delivery_count"] = str(count)
         return msg
 
     async def ack(self, msg: Message) -> None:
@@ -201,14 +229,28 @@ class RedisStreamQueue(Queue):
             return
 
         delivery_key = f"delivery_counts:{topic}:{group}:{msg_id}"
+        delivery_count_str = msg.headers.get("_delivery_count")
 
         if requeue:
             count = await self._redis.hget(delivery_key, "count")
             if count and int(count) >= self._max_deliveries:
                 # Max retries reached, route to DLQ
-                pass
+                delivery_count_str = str(int(count))
             else:
                 # No-op, let visibility timeout handle it
                 return
+        elif delivery_count_str is None:
+            count = await self._redis.hget(delivery_key, "count")
+            if count is not None:
+                delivery_count_str = str(int(count))
 
-        await self._route_to_dlq(topic, group, msg_id, msg)
+        dlq_headers = dict(msg.headers)
+        dlq_headers.setdefault("dlq_source_topic", topic)
+        dlq_headers.setdefault("dlq_source_group", group)
+        dlq_headers.setdefault("dlq_delivery_count", delivery_count_str or "1")
+        dlq_headers.setdefault(
+            "dlq_failed_at",
+            datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        )
+        dlq_msg = msg.model_copy(update={"headers": dlq_headers})
+        await self._route_to_dlq(topic, group, msg_id, dlq_msg)

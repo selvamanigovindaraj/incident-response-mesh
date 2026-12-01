@@ -29,6 +29,7 @@ class RunStatus(StrEnum):
 class ErrorKind(StrEnum):
     RETRYABLE = "retryable"
     TERMINAL = "terminal"
+    UNKNOWN = "unknown"
 
 
 class NodeTiming(BaseModel):

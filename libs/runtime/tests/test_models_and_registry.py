@@ -9,6 +9,7 @@ from config.settings import AppSettings
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphRecursionError
+from pydantic import ValidationError
 
 from runtime.errors import (
     GraphNotFoundError,
@@ -46,11 +47,23 @@ def test_classify_error_taxonomy() -> None:
     assert classify_error(psycopg_pool.PoolTimeout("pool full")) == ErrorKind.RETRYABLE
 
     assert classify_error(TerminalRuntimeError("bad input")) == ErrorKind.TERMINAL
+    assert classify_error(GraphNotFoundError("missing graph")) == ErrorKind.TERMINAL
+    assert classify_error(InvalidGraphFactoryError("bad factory")) == ErrorKind.TERMINAL
     assert classify_error(ValueError("bad")) == ErrorKind.TERMINAL
     assert classify_error(TypeError("bad")) == ErrorKind.TERMINAL
     assert classify_error(KeyError("missing")) == ErrorKind.TERMINAL
+    assert (
+        classify_error(ValidationError.from_exception_data("test", []))
+        == ErrorKind.TERMINAL
+    )
     assert classify_error(GraphRecursionError("loop")) == ErrorKind.TERMINAL
-    assert classify_error(RuntimeError("unknown bug")) == ErrorKind.TERMINAL
+
+    class _UnclassifiedError(Exception):
+        pass
+
+    assert classify_error(RuntimeError("unknown bug")) == ErrorKind.UNKNOWN
+    assert classify_error(_UnclassifiedError("mystery")) == ErrorKind.UNKNOWN
+    assert ErrorKind.UNKNOWN.value == "unknown"
 
 
 def test_registry_register_compile_and_from_settings() -> None:

@@ -86,6 +86,12 @@ class WorkerSettings(BaseModel):
     )
     probe_host: str = "0.0.0.0"
     probe_port: int = Field(default=8081, ge=1, le=65535)
+    retry_max_attempts: int = Field(default=3, ge=0)
+    unknown_max_retries: int = Field(default=1, ge=0)
+    retry_base_delay_seconds: float = Field(default=2.0, gt=0.0)
+    retry_poll_interval_seconds: float = Field(default=0.2, gt=0.0)
+    dedup_ledger_ttl_seconds: float | None = Field(default=None, gt=0.0)
+    dlq_suffix: str = ".dlq"
 
     @model_validator(mode="after")
     def _validate_heartbeat_ttl_exceeds_interval(self) -> WorkerSettings:
@@ -94,6 +100,22 @@ class WorkerSettings(BaseModel):
                 "worker.heartbeat_ttl_seconds must be greater than worker.heartbeat_interval_seconds"
             )
         return self
+
+    def compute_max_redelivery_window_seconds(self, queue: QueueSettings) -> float:
+        """Compute W_max = (max_deliveries * visibility_timeout) + sum(base * 2^k)."""
+        backoff_total = sum(
+            self.retry_base_delay_seconds * (2**k)
+            for k in range(self.retry_max_attempts)
+        )
+        return float(
+            (queue.max_deliveries * queue.visibility_timeout_seconds) + backoff_total
+        )
+
+    def effective_dedup_ledger_ttl_seconds(self, queue: QueueSettings) -> float:
+        """Return configured dedup ledger TTL, or default to 2 * W_max."""
+        if self.dedup_ledger_ttl_seconds is not None:
+            return self.dedup_ledger_ttl_seconds
+        return 2.0 * self.compute_max_redelivery_window_seconds(queue)
 
 
 class AppSettings(BaseSettings):
@@ -114,6 +136,18 @@ class AppSettings(BaseSettings):
     ingestor: IngestorSettings = Field(default_factory=IngestorSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     worker: WorkerSettings = Field(default_factory=WorkerSettings)
+
+    @model_validator(mode="after")
+    def _validate_dedup_ledger_ttl_exceeds_redelivery_window(self) -> AppSettings:
+        if self.worker.dedup_ledger_ttl_seconds is not None:
+            max_window = self.worker.compute_max_redelivery_window_seconds(self.queue)
+            if self.worker.dedup_ledger_ttl_seconds <= max_window:
+                raise ValueError(
+                    "worker.dedup_ledger_ttl_seconds "
+                    f"({self.worker.dedup_ledger_ttl_seconds}s) must be "
+                    f"> max_redelivery_window_seconds ({max_window}s)"
+                )
+        return self
 
     def __init__(self, **kwargs: Any) -> None:
         # Resolve the env overlay file fresh on every instantiation (rather than
