@@ -251,3 +251,26 @@ async def test_runner_classifies_retryable_and_terminal_node_errors(
     assert r2.error is not None
     assert r2.error.kind == ErrorKind.TERMINAL
     assert r2.error.node_name == "boom"
+
+
+@pytest.mark.asyncio
+async def test_runner_check_health_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings(monkeypatch)
+    runner = await GraphRunner.from_settings(settings, GraphRegistry())
+
+    assert await runner.check_health() is False
+
+    async with runner:
+        assert await runner.check_health() is True
+
+        assert runner._pool is not None
+
+        def _failing_connection(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("postgres unreachable")
+
+        monkeypatch.setattr(runner._pool, "connection", _failing_connection)
+        assert await runner.check_health() is False
+
+    assert await runner.check_health() is False

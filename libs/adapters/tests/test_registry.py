@@ -141,3 +141,81 @@ async def test_registry_passes_dedup_window_and_health_check_redis(
 
     # After stop, redis client is closed so health check returns False
     assert await registry.check_redis_health() is False
+
+
+@pytest.mark.asyncio
+async def test_registry_wires_visibility_timeout_and_get_redis_client_memory() -> None:
+    settings = _settings(
+        queue={
+            "backend": "memory",
+            "visibility_timeout_seconds": 12.5,
+        },
+        locks={"backend": "memory"},
+    )
+    async with AdapterRegistry(settings) as registry:
+        queue = registry.get_queue("mem_vis")
+        assert getattr(queue, "visibility_timeout", None) == 12.5
+        with pytest.raises(RuntimeError, match="Redis client not initialized"):
+            registry.get_redis_client()
+
+
+@pytest.mark.asyncio
+async def test_registry_wires_visibility_timeout_and_get_redis_client_redis() -> None:
+    from redis.asyncio import Redis
+
+    settings = _settings(
+        queue={
+            "backend": "redis",
+            "redis_url": REDIS_URL,
+            "visibility_timeout_seconds": 12.5,
+        },
+        locks={"backend": "redis", "redis_url": REDIS_URL},
+    )
+    registry = AdapterRegistry(settings)
+    with pytest.raises(RuntimeError, match="Redis client not initialized"):
+        registry.get_redis_client()
+
+    async with registry:
+        client = registry.get_redis_client()
+        assert isinstance(client, Redis)
+        assert bool(await client.ping()) is True
+
+        queue = registry.get_queue("redis_vis")
+        assert getattr(queue, "_visibility_timeout", None) == 12500
+        assert getattr(queue, "_autoclaim_count", None) == 1
+
+    with pytest.raises(RuntimeError, match="Redis client not initialized"):
+        registry.get_redis_client()
+
+
+@pytest.mark.asyncio
+async def test_redis_stream_queue_autoclaim_count_passed_to_xautoclaim() -> None:
+    import asyncio
+    from typing import Any
+    from unittest.mock import AsyncMock
+
+    from adapters.redis_queue import RedisStreamQueue
+
+    observed_counts: list[int] = []
+    fake_redis: Any = AsyncMock()
+    fake_redis.xgroup_create = AsyncMock(return_value=True)
+
+    async def _fake_xautoclaim(**kwargs: Any) -> list[Any]:
+        observed_counts.append(int(kwargs["count"]))
+        return ["0-0", [], []]
+
+    async def _fake_xreadgroup(**_kwargs: Any) -> list[Any]:
+        raise asyncio.CancelledError
+
+    fake_redis.xautoclaim = _fake_xautoclaim
+    fake_redis.xreadgroup = _fake_xreadgroup
+
+    default_queue = RedisStreamQueue(fake_redis)
+    with pytest.raises(asyncio.CancelledError):
+        await anext(default_queue.consume("topic-a", "group-a"))
+
+    custom_queue = RedisStreamQueue(fake_redis, autoclaim_count=3)
+    with pytest.raises(asyncio.CancelledError):
+        await anext(custom_queue.consume("topic-a", "group-a"))
+
+    assert observed_counts == [1, 3]

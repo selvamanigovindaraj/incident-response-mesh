@@ -17,12 +17,14 @@ class RedisStreamQueue(Queue):
         visibility_timeout: float = 0.2,
         max_deliveries: int = 3,  # max_retries = 2 means max_deliveries = 3
         dlq_suffix: str = ".dlq",
+        autoclaim_count: int = 1,
     ) -> None:
         self._redis = redis_client
         self._dedup_window = dedup_window
         self._visibility_timeout = int(visibility_timeout * 1000)
         self._max_deliveries = max_deliveries
         self._dlq_suffix = dlq_suffix
+        self._autoclaim_count = autoclaim_count
 
     def _serialize_message(self, msg: Message) -> dict[str, str]:
         msg_dict = msg.model_dump()
@@ -72,7 +74,7 @@ class RedisStreamQueue(Queue):
                     consumername=consumer_name,
                     min_idle_time=self._visibility_timeout,
                     start_id=cursor,
-                    count=100,
+                    count=self._autoclaim_count,
                 )
 
                 if isinstance(autoclaim_res, (list, tuple)) and len(autoclaim_res) >= 2:

@@ -1,0 +1,17 @@
+# Local k3d / AWS Spot k3d sandbox overrides
+replicaCount: 2
+
+terminationGracePeriodSeconds: 30
+
+image:
+  repository: irm-registry:5000/worker
+  tag: local
+  pullPolicy: Always
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

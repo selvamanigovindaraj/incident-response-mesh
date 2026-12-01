@@ -139,6 +139,18 @@ class GraphRunner:
                 self._pool = None
                 self._checkpointer = None
 
+    async def check_health(self) -> bool:
+        """Return True if the checkpointer Postgres connection pool responds to SELECT 1."""
+        if self._pool is None:
+            return False
+        try:
+            async with self._pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT 1;")
+                row = await cur.fetchone()
+                return row is not None
+        except Exception:  # noqa: BLE001
+            return False
+
     async def __aenter__(self) -> Self:
         await self.start()
         return self

@@ -1,0 +1,37 @@
+replicaCount: 2
+
+terminationGracePeriodSeconds: 30
+
+image:
+  repository: irm-registry:5000/worker
+  tag: local
+  pullPolicy: Always
+
+service:
+  port: 8081
+
+config:
+  appEnv: cluster
+  redisUrl: redis://redis.mesh-system.svc.cluster.local:6379/0
+  visibilityTimeoutSeconds: "30"
+  topic: mesh.alerts.v1
+  consumerGroup: mesh-workers
+  maxConcurrency: "5"
+  heartbeatIntervalSeconds: "5"
+  heartbeatTtlSeconds: "15"
+  shutdownGraceSeconds: "20"
+  runtimeGraphs: '{"toy":"runtime.examples.toy_graph:build_toy_graph"}'
+  eventRoutes: '{"AlertReceived":"toy"}'
+  logLevel: INFO
+
+postgres:
+  existingSecret: postgres-credentials
+  secretKey: POSTGRES_DSN
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

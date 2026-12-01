@@ -90,6 +90,7 @@ class AdapterRegistry:
                 from ports_testing.fakes import InMemoryQueue
 
                 self._queues[key] = InMemoryQueue(
+                    visibility_timeout=self._settings.queue.visibility_timeout_seconds,
                     dedup_window=self._settings.queue.dedup_window_seconds,
                     max_retries=self._settings.queue.max_deliveries,
                 )
@@ -101,9 +102,16 @@ class AdapterRegistry:
                 self._queues[key] = RedisStreamQueue(
                     self._redis_client,
                     dedup_window=self._settings.queue.dedup_window_seconds,
+                    visibility_timeout=self._settings.queue.visibility_timeout_seconds,
                     max_deliveries=self._settings.queue.max_deliveries,
                 )
         return self._queues[key]
+
+    def get_redis_client(self) -> Redis:
+        """Return the initialized Redis client for shared Redis operations (e.g. heartbeats)."""
+        if self._redis_client is None:
+            raise RuntimeError("Redis client not initialized")
+        return self._redis_client
 
     async def check_redis_health(self) -> bool:
         """Return True if the queue backend is healthy (PING for Redis, True for memory)."""

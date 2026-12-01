@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: worker
+    {{- include "mesh-worker.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+        {{- include "mesh-worker.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.service.port | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          env:
+            - name: APP_ENV
+              value: {{ .Values.config.appEnv | quote }}
+            - name: QUEUE__REDIS_URL
+              value: {{ .Values.config.redisUrl | quote }}
+            - name: QUEUE__VISIBILITY_TIMEOUT_SECONDS
+              value: {{ .Values.config.visibilityTimeoutSeconds | quote }}
+            - name: WORKER__WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: WORKER__TOPIC
+              value: {{ .Values.config.topic | quote }}
+            - name: WORKER__CONSUMER_GROUP
+              value: {{ .Values.config.consumerGroup | quote }}
+            - name: WORKER__MAX_CONCURRENCY
+              value: {{ .Values.config.maxConcurrency | quote }}
+            - name: WORKER__HEARTBEAT_INTERVAL_SECONDS
+              value: {{ .Values.config.heartbeatIntervalSeconds | quote }}
+            - name: WORKER__HEARTBEAT_TTL_SECONDS
+              value: {{ .Values.config.heartbeatTtlSeconds | quote }}
+            - name: WORKER__SHUTDOWN_GRACE_SECONDS
+              value: {{ .Values.config.shutdownGraceSeconds | quote }}
+            - name: WORKER__EVENT_ROUTES
+              value: {{ .Values.config.eventRoutes | quote }}
+            - name: WORKER__PROBE_PORT
+              value: {{ .Values.service.port | quote }}
+            - name: RUNTIME__GRAPHS
+              value: {{ .Values.config.runtimeGraphs | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: POSTGRES__DSN
+              value: POSTGRES_DSN
+            - name: POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.existingSecret | quote }}
+                  key: {{ .Values.postgres.secretKey | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}

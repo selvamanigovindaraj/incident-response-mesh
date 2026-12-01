@@ -27,8 +27,17 @@ backbone-up: check-prereqs
 	helm upgrade --install mesh-backbone infra/backbone \
 		--namespace mesh-system --create-namespace \
 		-f infra/backbone/values-local.yaml
-	@echo "Waiting for backbone pods in mesh-system to be Ready..."
-	kubectl wait --for=condition=ready pod --all -n mesh-system --timeout=3m
+	@echo "Waiting for backbone StatefulSets in mesh-system to be Ready..."
+	kubectl rollout status statefulset/postgres -n mesh-system --timeout=3m
+	kubectl rollout status statefulset/redis -n mesh-system --timeout=3m
+
+.PHONY: backbone-migrate
+backbone-migrate: check-prereqs
+	@echo "Running Alembic migrations against in-cluster Postgres..."
+	kubectl delete pod mesh-db-migrate -n mesh-system --ignore-not-found
+	kubectl run mesh-db-migrate -n mesh-system --rm -i --restart=Never \
+		--image=irm-registry:5000/worker:local \
+		--overrides='{"apiVersion":"v1","spec":{"automountServiceAccountToken":false,"enableServiceLinks":false,"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"mesh-db-migrate","image":"irm-registry:5000/worker:local","imagePullPolicy":"Always","command":["/app/.venv/bin/python","-m","db.migrate","upgrade"],"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"env":[{"name":"APP_ENV","value":"cluster"},{"name":"POSTGRES__DSN","value":"POSTGRES_DSN"},{"name":"POSTGRES_DSN","valueFrom":{"secretKeyRef":{"name":"postgres-credentials","key":"POSTGRES_DSN"}}}],"volumeMounts":[{"name":"tmp","mountPath":"/tmp"}]}],"volumes":[{"name":"tmp","emptyDir":{}}]}}'
 
 .PHONY: backbone-down
 backbone-down: check-prereqs
@@ -62,6 +71,27 @@ ingestor-up: ingestor-secret ingestor-build
 .PHONY: ingestor-down
 ingestor-down: check-prereqs
 	helm uninstall mesh-ingestor -n mesh-system || true
+
+.PHONY: worker-build
+worker-build: check-prereqs
+	docker build -t localhost:5001/worker:local -f services/worker/Dockerfile .
+	docker push localhost:5001/worker:local
+
+.PHONY: worker-up
+worker-up: worker-build backbone-migrate
+	helm upgrade --install mesh-worker infra/worker \
+		--namespace mesh-system --create-namespace \
+		-f infra/worker/values-local.yaml
+	@echo "Waiting for worker rollout in mesh-system..."
+	kubectl rollout status deployment/worker -n mesh-system --timeout=3m
+
+.PHONY: worker-down
+worker-down: check-prereqs
+	helm uninstall mesh-worker -n mesh-system || true
+
+.PHONY: workers-ls
+workers-ls:
+	cd services/worker && uv run mesh workers ls
 
 .PHONY: bus-tail
 bus-tail: check-prereqs

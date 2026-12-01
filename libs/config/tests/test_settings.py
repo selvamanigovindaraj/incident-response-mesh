@@ -198,3 +198,137 @@ def test_runtime_recursion_limit_must_be_positive(
     monkeypatch.setenv("RUNTIME__DEFAULT_RECURSION_LIMIT", bad_limit)
     with pytest.raises(ValidationError):
         AppSettings(service_name="runtime-test")
+
+
+def test_queue_visibility_timeout_default_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("QUEUE__VISIBILITY_TIMEOUT_SECONDS", raising=False)
+    settings = AppSettings(service_name="worker-test")
+    assert settings.queue.visibility_timeout_seconds == 30.0
+
+    monkeypatch.setenv("QUEUE__VISIBILITY_TIMEOUT_SECONDS", "12.5")
+    overridden = AppSettings(service_name="worker-test")
+    assert overridden.queue.visibility_timeout_seconds == 12.5
+
+
+@pytest.mark.parametrize("bad_timeout", ["0", "-1", "-0.5"])
+def test_queue_visibility_timeout_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_timeout: str,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("QUEUE__VISIBILITY_TIMEOUT_SECONDS", bad_timeout)
+    with pytest.raises(ValidationError):
+        AppSettings(service_name="worker-test")
+
+
+@pytest.mark.parametrize("app_env", ["ci", "cluster"])
+def test_env_overlays_set_visibility_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    app_env: str,
+) -> None:
+    monkeypatch.setenv("APP_ENV", app_env)
+    monkeypatch.delenv("QUEUE__VISIBILITY_TIMEOUT_SECONDS", raising=False)
+    settings = AppSettings(service_name="worker-test")
+    assert settings.queue.visibility_timeout_seconds == 30.0
+
+
+def test_worker_settings_defaults_and_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    for var in (
+        "WORKER__WORKER_ID",
+        "WORKER__TOPIC",
+        "WORKER__CONSUMER_GROUP",
+        "WORKER__MAX_CONCURRENCY",
+        "WORKER__HEARTBEAT_INTERVAL_SECONDS",
+        "WORKER__HEARTBEAT_TTL_SECONDS",
+        "WORKER__SHUTDOWN_GRACE_SECONDS",
+        "WORKER__EVENT_ROUTES",
+        "WORKER__PROBE_HOST",
+        "WORKER__PROBE_PORT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    settings = AppSettings(service_name="worker")
+    assert settings.worker.worker_id is None
+    assert settings.worker.topic == "mesh.alerts.v1"
+    assert settings.worker.consumer_group == "mesh-workers"
+    assert settings.worker.max_concurrency == 5
+    assert settings.worker.heartbeat_interval_seconds == 5.0
+    assert settings.worker.heartbeat_ttl_seconds == 15.0
+    assert settings.worker.shutdown_grace_seconds == 20.0
+    assert settings.worker.event_routes == {"AlertReceived": "toy"}
+    assert settings.worker.probe_host == "0.0.0.0"
+    assert settings.worker.probe_port == 8081
+
+    monkeypatch.setenv("WORKER__WORKER_ID", "worker-alpha")
+    monkeypatch.setenv("WORKER__TOPIC", "mesh.custom.v1")
+    monkeypatch.setenv("WORKER__CONSUMER_GROUP", "custom-group")
+    monkeypatch.setenv("WORKER__MAX_CONCURRENCY", "8")
+    monkeypatch.setenv("WORKER__HEARTBEAT_INTERVAL_SECONDS", "2.5")
+    monkeypatch.setenv("WORKER__HEARTBEAT_TTL_SECONDS", "10.0")
+    monkeypatch.setenv("WORKER__SHUTDOWN_GRACE_SECONDS", "0")
+    monkeypatch.setenv(
+        "WORKER__EVENT_ROUTES",
+        '{"AlertReceived":"triage","IncidentEscalated":"escalate"}',
+    )
+    monkeypatch.setenv("WORKER__PROBE_HOST", "127.0.0.1")
+    monkeypatch.setenv("WORKER__PROBE_PORT", "9091")
+
+    overridden = AppSettings(service_name="worker")
+    assert overridden.worker.worker_id == "worker-alpha"
+    assert overridden.worker.topic == "mesh.custom.v1"
+    assert overridden.worker.consumer_group == "custom-group"
+    assert overridden.worker.max_concurrency == 8
+    assert overridden.worker.heartbeat_interval_seconds == 2.5
+    assert overridden.worker.heartbeat_ttl_seconds == 10.0
+    assert overridden.worker.shutdown_grace_seconds == 0.0
+    assert overridden.worker.event_routes == {
+        "AlertReceived": "triage",
+        "IncidentEscalated": "escalate",
+    }
+    assert overridden.worker.probe_host == "127.0.0.1"
+    assert overridden.worker.probe_port == 9091
+
+
+@pytest.mark.parametrize(
+    ("interval", "ttl"),
+    [("5.0", "5.0"), ("10.0", "5.0")],
+)
+def test_worker_heartbeat_ttl_must_exceed_interval(
+    monkeypatch: pytest.MonkeyPatch,
+    interval: str,
+    ttl: str,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("WORKER__HEARTBEAT_INTERVAL_SECONDS", interval)
+    monkeypatch.setenv("WORKER__HEARTBEAT_TTL_SECONDS", ttl)
+    with pytest.raises(ValidationError) as exc_info:
+        AppSettings(service_name="worker")
+    assert "heartbeat_ttl_seconds" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("env_key", "env_val"),
+    [
+        ("WORKER__MAX_CONCURRENCY", "0"),
+        ("WORKER__HEARTBEAT_INTERVAL_SECONDS", "0"),
+        ("WORKER__HEARTBEAT_TTL_SECONDS", "0"),
+        ("WORKER__SHUTDOWN_GRACE_SECONDS", "-1"),
+        ("WORKER__PROBE_PORT", "0"),
+        ("WORKER__PROBE_PORT", "65536"),
+    ],
+)
+def test_worker_settings_field_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: str,
+    env_val: str,
+) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv(env_key, env_val)
+    with pytest.raises(ValidationError):
+        AppSettings(service_name="worker")
