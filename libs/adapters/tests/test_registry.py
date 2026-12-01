@@ -183,6 +183,7 @@ async def test_registry_wires_visibility_timeout_and_get_redis_client_redis() ->
         queue = registry.get_queue("redis_vis")
         assert getattr(queue, "_visibility_timeout", None) == 12500
         assert getattr(queue, "_autoclaim_count", None) == 1
+        assert getattr(queue, "_dlq_suffix", None) == settings.worker.dlq_suffix
 
     with pytest.raises(RuntimeError, match="Redis client not initialized"):
         registry.get_redis_client()

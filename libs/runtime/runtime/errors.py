@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import psycopg
 import psycopg_pool
+from langgraph.errors import GraphRecursionError
+from pydantic import ValidationError
 
 from runtime.models import ErrorKind
 
@@ -26,6 +28,15 @@ class InvalidGraphFactoryError(TerminalRuntimeError):
     """Raised when a configured graph factory import spec cannot be loaded."""
 
 
+_TERMINAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    TerminalRuntimeError,
+    ValueError,
+    TypeError,
+    KeyError,
+    ValidationError,
+    GraphRecursionError,
+)
+
 _RETRYABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
     RetryableRuntimeError,
     TimeoutError,
@@ -37,9 +48,9 @@ _RETRYABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
 
 
 def classify_error(exc: BaseException) -> ErrorKind:
-    """Classify an execution exception as retryable vs terminal."""
-    if isinstance(exc, TerminalRuntimeError):
+    """Classify an execution exception as terminal, retryable, or unknown."""
+    if isinstance(exc, _TERMINAL_EXCEPTIONS):
         return ErrorKind.TERMINAL
     if isinstance(exc, _RETRYABLE_EXCEPTIONS):
         return ErrorKind.RETRYABLE
-    return ErrorKind.TERMINAL
+    return ErrorKind.UNKNOWN

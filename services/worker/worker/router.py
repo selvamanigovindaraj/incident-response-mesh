@@ -6,6 +6,8 @@ from typing import Any
 
 from events import AlertReceived, MeshEvent
 
+from worker.dlq import REPLAY_HEADER_PREFIXES
+
 
 def sanitize_incident_id(incident_id: str) -> str:
     """Sanitize incident_id for LangGraph thread IDs (replace ':' with '-')."""
@@ -44,7 +46,11 @@ class EventRouter:
     def routes(self) -> Mapping[str, str]:
         return self._routes
 
-    def route(self, event: MeshEvent) -> RoutedEvent | None:
+    def route(
+        self,
+        event: MeshEvent,
+        headers: Mapping[str, str] | None = None,
+    ) -> RoutedEvent | None:
         graph_name = self._routes.get(event.event_type)
         if graph_name is None:
             return None
@@ -70,6 +76,14 @@ class EventRouter:
                     "severity": str(event.severity),
                 }
             )
+        if headers:
+            replay_provenance = {
+                k: str(v)
+                for k, v in headers.items()
+                if k.startswith(REPLAY_HEADER_PREFIXES)
+            }
+            if replay_provenance:
+                input_state["replay_provenance"] = replay_provenance
         return RoutedEvent(
             incident_id=incident_id,
             graph_name=graph_name,

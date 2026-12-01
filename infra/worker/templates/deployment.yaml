@@ -68,6 +68,18 @@ spec:
               value: {{ .Values.config.heartbeatTtlSeconds | quote }}
             - name: WORKER__SHUTDOWN_GRACE_SECONDS
               value: {{ .Values.config.shutdownGraceSeconds | quote }}
+            {{- if and (not (kindIs "invalid" .Values.config.retryMaxAttempts)) (ne (toString .Values.config.retryMaxAttempts) "") }}
+            - name: WORKER__RETRY_MAX_ATTEMPTS
+              value: {{ .Values.config.retryMaxAttempts | quote }}
+            {{- end }}
+            {{- if and (not (kindIs "invalid" .Values.config.unknownMaxRetries)) (ne (toString .Values.config.unknownMaxRetries) "") }}
+            - name: WORKER__UNKNOWN_MAX_RETRIES
+              value: {{ .Values.config.unknownMaxRetries | quote }}
+            {{- end }}
+            {{- if and (not (kindIs "invalid" .Values.config.retryBaseDelaySeconds)) (ne (toString .Values.config.retryBaseDelaySeconds) "") }}
+            - name: WORKER__RETRY_BASE_DELAY_SECONDS
+              value: {{ .Values.config.retryBaseDelaySeconds | quote }}
+            {{- end }}
             - name: WORKER__EVENT_ROUTES
               value: {{ .Values.config.eventRoutes | quote }}
             - name: WORKER__PROBE_PORT

@@ -93,6 +93,10 @@ worker-down: check-prereqs
 workers-ls:
 	cd services/worker && uv run mesh workers ls
 
+.PHONY: dlq-ls
+dlq-ls:
+	cd services/worker && uv run mesh dlq ls
+
 .PHONY: bus-tail
 bus-tail: check-prereqs
 	kubectl exec -n mesh-system redis-0 -- redis-cli XREAD BLOCK 0 STREAMS mesh.alerts.v1 0-0

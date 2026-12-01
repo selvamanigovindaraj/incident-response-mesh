@@ -2,3 +2,4 @@
 dcfc1b3d8afc123ceee6bc48e942057507e84f88:libs/ports-testing/ports_testing/contracts/queue.py:generic-api-key:95
 dcfc1b3d8afc123ceee6bc48e942057507e84f88:libs/ports-testing/ports_testing/contracts/queue.py:generic-api-key:102
 dcfc1b3d8afc123ceee6bc48e942057507e84f88:libs/ports-testing/ports_testing/contracts/queue.py:generic-api-key:108
+13d648aa54d4b7cb7418365b1d0aaee871f578c1:libs/adapters/tests/test_redis_queue.py:generic-api-key:134
